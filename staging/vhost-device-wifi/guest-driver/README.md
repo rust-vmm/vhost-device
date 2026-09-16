@@ -11,6 +11,14 @@ Requires a device backend (e.g. `vhost-device-wifi`).
 make
 ```
 
+This will try to figure out the kernel headers using `uname -r`.
+
+To specify the directory use `KDIR` variable:
+
+```shell
+make KDIR="/lib/modules/`uname -r`/build"
+```
+
 ## Use with `vhost-device-wifi` and QEMU:
 
 > [!WARNING]
@@ -71,7 +79,7 @@ A litmus test is performing a scan with `iw`:
    ```shell
    ip link set dev wlan0 up
    ```
-3: Perform scan:
+3. Perform scan:
    ```shell
    iw dev wlan0 scan
    ```

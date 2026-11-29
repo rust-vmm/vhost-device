@@ -306,6 +306,7 @@ impl<D: GpioDevice> VhostUserGpioBackend<D> {
         // Queue a thread to wait for and process the interrupt.
         let handles = self.handles.clone();
         let vring = vring.clone();
+        controller.wait_started(gpio);
         *handle = Some(spawn(move || {
             let status = match controller.wait_for_interrupt(gpio) {
                 Ok(_) => VIRTIO_GPIO_IRQ_STATUS_VALID,
@@ -313,7 +314,12 @@ impl<D: GpioDevice> VhostUserGpioBackend<D> {
             };
 
             send_event_response(&vring, desc_chain, addr, status);
-            handles.write().unwrap()[gpio as usize] = None;
+
+            // Under the same lock as wait_started(), so that the device sees
+            // this wait end before the next one on the line starts.
+            let mut handles = handles.write().unwrap();
+            handles[gpio as usize] = None;
+            controller.wait_finished(gpio);
         }));
     }
 
@@ -512,6 +518,8 @@ impl<D: 'static + GpioDevice + Sync + Send> VhostUserBackendMut for VhostUserGpi
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use virtio_bindings::bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::{
         desc::{split::Descriptor as SplitDescriptor, RawDescriptor},
@@ -881,6 +889,18 @@ mod tests {
 
         while backend.handles.read().unwrap()[GPIO as usize].is_some() {}
         validate_desc_chains(desc_chains, VIRTIO_GPIO_IRQ_STATUS_VALID, None);
+
+        let device = backend.controller.device();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while device.waits_finished.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the device was not told the wait finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(device.waits_started.load(Ordering::SeqCst), 1);
+        assert_eq!(device.waits_finished.load(Ordering::SeqCst), 1);
     }
 
     #[test]

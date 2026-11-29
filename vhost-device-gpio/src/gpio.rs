@@ -87,6 +87,13 @@ pub trait GpioDevice: Send + Sync + 'static {
     /// not yet, and the backend asks again. Once the interrupt is disabled it
     /// must return an error, or the waiting thread never ends.
     fn wait_for_interrupt(&self, gpio: u16) -> Result<bool>;
+
+    /// Called before a thread starts waiting for an interrupt on `gpio`, under
+    /// a lock of the backend: it must not block.
+    fn wait_started(&self, _gpio: u16) {}
+
+    /// Called after that thread has answered the buffer, under the same lock.
+    fn wait_finished(&self, _gpio: u16) {}
 }
 
 pub(crate) struct PhysLineState {
@@ -420,6 +427,11 @@ impl<D: GpioDevice> GpioController<D> {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn device(&self) -> &D {
+        &self.device
+    }
+
     pub(crate) fn num_gpios(&self) -> u16 {
         self.device.num_gpios().unwrap()
     }
@@ -494,6 +506,14 @@ impl<D: GpioDevice> GpioController<D> {
         self.device.set_irq_type(gpio, irq_type)?;
         state.irq_type = irq_type;
         Ok(())
+    }
+
+    pub(crate) fn wait_started(&self, gpio: u16) {
+        self.device.wait_started(gpio)
+    }
+
+    pub(crate) fn wait_finished(&self, gpio: u16) {
+        self.device.wait_finished(gpio)
     }
 
     pub(crate) fn wait_for_interrupt(&self, gpio: u16) -> Result<()> {

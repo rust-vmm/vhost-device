@@ -5,7 +5,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
 
-use std::sync::RwLock;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    RwLock,
+};
 
 use log::info;
 
@@ -27,6 +30,8 @@ pub(crate) struct MockGpioDevice {
     set_value_result: Result<()>,
     set_irq_type_result: Result<()>,
     pub(crate) wait_for_irq_result: Result<bool>,
+    pub(crate) waits_started: AtomicUsize,
+    pub(crate) waits_finished: AtomicUsize,
 }
 
 impl MockGpioDevice {
@@ -55,6 +60,8 @@ impl MockGpioDevice {
             set_value_result: Ok(()),
             set_irq_type_result: Ok(()),
             wait_for_irq_result: Ok(true),
+            waits_started: AtomicUsize::new(0),
+            waits_finished: AtomicUsize::new(0),
         }
     }
 
@@ -157,5 +164,13 @@ impl GpioDevice for MockGpioDevice {
         }
 
         Ok(true)
+    }
+
+    fn wait_started(&self, _gpio: u16) {
+        self.waits_started.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wait_finished(&self, _gpio: u16) {
+        self.waits_finished.fetch_add(1, Ordering::SeqCst);
     }
 }

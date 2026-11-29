@@ -6,6 +6,9 @@
 - Let other crates serve their own lines through the public
   `GpioDevice` trait, `GpioController` and `VhostUserGpioBackend`
 
+- `GpioDevice::wait_started()` and `wait_finished()` tell a
+  device when a thread waits for an interrupt on one of its lines
+
 ### Changed
 
 - Split into a library crate and a binary crate

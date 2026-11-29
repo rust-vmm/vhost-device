@@ -20,7 +20,7 @@ pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Copy, Clone, Debug, PartialEq, ThisError)]
 /// Errors related to low level gpio helpers
-pub(crate) enum Error {
+pub enum Error {
     #[error("Invalid gpio direction: {0}")]
     GpioDirectionInvalid(u32),
     #[error("Invalid current gpio value")]

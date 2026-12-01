@@ -29,7 +29,7 @@ virtio-queue = { workspace = true }
 vm-memory = { workspace = true }
 vmm-sys-util = { workspace = true }
 evdev = "0.13"
-nix = { version = "0.31", features = ["ioctl"] }
+nix = { version = "0.32", features = ["ioctl"] }
 
 [dev-dependencies]
 assert_matches = "1.5"

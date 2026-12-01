@@ -17,15 +17,18 @@ use vhost::vhost_user::message::{
     VhostTransferStateDirection, VhostTransferStatePhase, VhostUserProtocolFeatures,
     VhostUserVirtioFeatures,
 };
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use vhost_user_backend::EventSet;
 use vhost_user_backend::{VhostUserBackend, VringRwLock};
 use virtio_bindings::bindings::{
     virtio_config::{VIRTIO_F_NOTIFY_ON_EMPTY, VIRTIO_F_VERSION_1},
     virtio_ring::VIRTIO_RING_F_EVENT_IDX,
 };
 use vm_memory::{ByteValued, GuestMemoryAtomic, GuestMemoryMmap, Le64};
-use vmm_sys_util::{
-    epoll::EventSet,
-    event::{new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier},
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use vmm_sys_util::epoll::EventSet;
+use vmm_sys_util::event::{
+    new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier,
 };
 
 use crate::{thread_backend::RawPktsQ, vhu_vsock_thread::*};
@@ -397,7 +400,8 @@ impl VhostUserBackend for VhostUserVsockBackend {
                 }
             }
             SIBLING_VM_EVENT => {
-                let _ = thread.sibling_event_fd.consume();
+                // The event is edge triggered: consume every pending notification.
+                while thread.sibling_event_fd.consume().is_ok() {}
                 thread.process_raw_pkts(vring_rx, evt_idx)?;
                 return Ok(());
             }

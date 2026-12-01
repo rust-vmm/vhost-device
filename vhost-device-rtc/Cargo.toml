@@ -18,7 +18,7 @@ clap = { version = "4.6", features = ["derive"] }
 env_logger = "0.11"
 libc = "0.2"
 log = "0.4"
-nix = { version = "0.31", features = ["time"] }
+nix = { version = "0.32", features = ["time"] }
 thiserror = "2.0"
 vhost = { workspace = true }
 vhost-user-backend = { workspace = true }

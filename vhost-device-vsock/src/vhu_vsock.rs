@@ -26,7 +26,6 @@ use vm_memory::{ByteValued, GuestMemoryAtomic, GuestMemoryMmap, Le64};
 use vmm_sys_util::{
     epoll::EventSet,
     event::{new_event_consumer_and_notifier, EventConsumer, EventFlag, EventNotifier},
-    eventfd::EventFd,
 };
 
 use crate::{thread_backend::RawPktsQ, vhu_vsock_thread::*};
@@ -36,7 +35,7 @@ pub(crate) type CidMap = HashMap<
     (
         Option<Arc<RwLock<RawPktsQ>>>,
         Arc<RwLock<HashSet<String>>>,
-        EventFd,
+        EventNotifier,
     ),
 >;
 
@@ -398,7 +397,7 @@ impl VhostUserBackend for VhostUserVsockBackend {
                 }
             }
             SIBLING_VM_EVENT => {
-                let _ = thread.sibling_event_fd.read();
+                let _ = thread.sibling_event_fd.consume();
                 thread.process_raw_pkts(vring_rx, evt_idx)?;
                 return Ok(());
             }

@@ -354,7 +354,7 @@ impl VsockThreadBackend {
                                 .write()
                                 .unwrap()
                                 .push_back(RawVsockPacket::from_vsock_packet(pkt)?);
-                            let _ = sibling_event_fd.write(1);
+                            let _ = sibling_event_fd.notify();
                         }
                         None => {
                             info!("vsock: dropping packet for cid: {dst_cid:?} due to inactive device");

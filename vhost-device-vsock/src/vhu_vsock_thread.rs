@@ -25,7 +25,7 @@ use virtio_vsock::packet::{VsockPacket, PKT_HEADER_SIZE};
 use vm_memory::{GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
 use vmm_sys_util::{
     epoll::EventSet,
-    eventfd::{EventFd, EFD_NONBLOCK},
+    event::{new_event_consumer_and_notifier, EventConsumer, EventFlag},
 };
 #[cfg(feature = "backend_vsock")]
 use vsock::{VsockListener, VMADDR_CID_ANY};
@@ -81,10 +81,10 @@ pub(crate) struct VhostUserVsockThread {
     local_port: Wrapping<u32>,
     /// The tx buffer size
     tx_buffer_size: u32,
-    /// EventFd to notify this thread for custom events. Currently used to
+    /// Consumer of the notifications for custom events. Currently used to
     /// notify this thread to process raw vsock packets sent from a sibling
     /// VM.
-    pub sibling_event_fd: EventFd,
+    pub sibling_event_fd: EventConsumer,
     /// Keeps track of which RX queue was processed first in the last iteration.
     /// Used to alternate between the RX queues to prevent the starvation of one
     /// by the other.
@@ -134,7 +134,8 @@ impl VhostUserVsockThread {
         let groups_set: Arc<RwLock<HashSet<String>>> =
             Arc::new(RwLock::new(HashSet::from_iter(groups.drain(..))));
 
-        let sibling_event_fd = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let (sibling_event_fd, sibling_event_notifier) =
+            new_event_consumer_and_notifier(EventFlag::NONBLOCK).map_err(Error::EventFdCreate)?;
 
         let thread_backend = VsockThreadBackend::new(
             backend_info.clone(),
@@ -151,10 +152,7 @@ impl VhostUserVsockThread {
                 return Err(Error::CidAlreadyInUse);
             }
 
-            cid_map.insert(
-                guest_cid,
-                (None, groups_set, sibling_event_fd.try_clone().unwrap()),
-            );
+            cid_map.insert(guest_cid, (None, groups_set, sibling_event_notifier));
         }
         let (sender, receiver) = mpsc::channel::<EventData>();
         thread::spawn(move || loop {
@@ -894,7 +892,6 @@ mod tests {
 
     use tempfile::tempdir;
     use vm_memory::GuestAddress;
-    use vmm_sys_util::eventfd::EventFd;
     #[cfg(feature = "backend_vsock")]
     use vsock::{VsockStream, VMADDR_CID_LOCAL};
 
@@ -927,7 +924,7 @@ mod tests {
 
         t.mem = Some(mem.clone());
 
-        let dummy_fd = EventFd::new(0).unwrap();
+        let (dummy_fd, mut dummy_peer) = UnixStream::pair().unwrap();
 
         VhostUserVsockThread::epoll_register(
             epoll_fd,
@@ -973,7 +970,7 @@ mod tests {
             used_len: 0,
         });
 
-        dummy_fd.write(1).unwrap();
+        dummy_peer.write_all(&[1]).unwrap();
 
         t.process_backend_evt(EventSet::empty());
     }

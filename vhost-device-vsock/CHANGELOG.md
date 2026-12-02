@@ -7,6 +7,8 @@
 
 ### Changed
 
+- [#1031](https://github.com/rust-vmm/vhost-device/pull/1031) vsock: Use mio instead of epoll, to support macOS
+
 ### Fixed
 - [#992](https://github.com/rust-vmm/vhost-device/pull/992) vsock: forward-listen stream polling after guest accepts
 - [#936](https://github.com/rust-vmm/vhost-device/pull/936) vsock: Access virtqueues only if they are ready

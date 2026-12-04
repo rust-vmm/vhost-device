@@ -268,38 +268,45 @@ fn write_samples_io(
             p.avail_update()?
         }
     };
-    if avail != 0 {
-        io.mmap(avail as usize, |buf| {
-            let stream = &mut streams.write().unwrap()[stream_id];
-            let Some(request) = stream.requests.front_mut() else {
-                return 0;
-            };
-            if !matches!(stream.state, PCMState::Start) {
-                stream.requests.pop_front();
-                return 0;
-            }
-
-            let n_bytes = std::cmp::min(buf.len(), request.len() - request.pos);
-            // read_output() always reads (request.len() - request.pos) bytes
-            let read_bytes = match request.read_output(&mut buf[0..n_bytes]) {
-                Ok(v) => v,
-                Err(err) => {
-                    log::error!("Could not read TX request, dropping it immediately: {err}");
-                    stream.requests.pop_front();
-                    return 0;
-                }
-            };
-
-            request.pos += read_bytes as usize;
-            if request.pos >= request.len() {
-                stream.requests.pop_front();
-            }
-            p.bytes_to_frames(isize::try_from(read_bytes).unwrap())
-                .try_into()
-                .unwrap_or_default()
-        })?;
-    } else {
+    if avail == 0 {
         return Ok(false);
+    }
+    let stream = &mut streams.write().unwrap()[stream_id];
+    let Some(request) = stream.requests.front_mut() else {
+        return Ok(false);
+    };
+    if !matches!(stream.state, PCMState::Start) {
+        stream.requests.pop_front();
+        return Ok(false);
+    }
+
+    let avail_bytes = usize::try_from(p.frames_to_bytes(avail)).unwrap_or_default();
+    let n_bytes = std::cmp::min(avail_bytes, request.len() - request.pos);
+    // We can't access the descriptor memory region as a slice (see
+    // [`vm_memory::volatile_memory::VolatileSlice`]) and we can't use alsa's
+    // writei without a slice: use an intermediate buffer.
+    let mut buf = vec![0; n_bytes];
+    let read_bytes = match request.read_output(&mut buf) {
+        Ok(v) => v as usize,
+        Err(err) => {
+            log::error!("Could not read TX request, dropping it immediately: {err}");
+            stream.requests.pop_front();
+            return Ok(false);
+        }
+    };
+
+    let frames = io.writei(&buf[0..read_bytes])?;
+    let frame_bytes = usize::try_from(p.frames_to_bytes(1)).unwrap_or(1);
+    let written_bytes = frames * frame_bytes;
+    // snd_pcm_writei() only takes whole frames: drop a trailing partial frame
+    // instead of waiting for the rest of it.
+    request.pos += if read_bytes - written_bytes < frame_bytes {
+        read_bytes
+    } else {
+        written_bytes
+    };
+    if request.pos >= request.len() {
+        stream.requests.pop_front();
     }
 
     match p.state() {
@@ -1212,6 +1219,80 @@ mod tests {
                     PCM::new("null", Direction::Output.into(), false).unwrap(),
             ));
             update_pcm(&pcm, 0, &streams).unwrap();
+        }
+    }
+
+    // This test sets its own `ALSA_CONFIG_PATH`, so it should be executed on a
+    // forked process.
+    rusty_fork_test! {
+        #[test]
+        fn test_alsa_write_to_plugin_pcm() {
+            use vm_memory::{Address, Bytes};
+
+            crate::init_logger();
+
+            // ALSA's file plugin exposes no ring buffer to snd_pcm_mmap_begin()
+            // with RW access: the samples must reach it through snd_pcm_writei().
+            let tempdir = tempfile::tempdir().unwrap();
+            let out = tempdir.path().join("out.raw");
+            let conf = tempdir.path().join("alsa.conf");
+            std::fs::write(
+                &conf,
+                format!(
+                    "pcm.!default {{\n type file\n slave.pcm {{\n type null\n }}\n file \"{}\"\n format \"raw\"\n}}\n",
+                    out.display()
+                ),
+            )
+            .unwrap();
+            std::env::set_var("ALSA_CONFIG_PATH", &conf);
+
+            // 100 S16 stereo frames.
+            let payload: Vec<u8> = (0..400).map(|i| (i % 251) as u8).collect();
+            let msg = crate::test_utils::iomsg(
+                payload.len() as u32,
+                std::mem::size_of::<VirtioSoundPcmStatus>() as u32,
+            );
+            let head = msg.desc_chain.clone().next().unwrap();
+            msg.desc_chain
+                .memory()
+                .write_slice(
+                    &payload,
+                    head.addr()
+                        .unchecked_add(std::mem::size_of::<VirtioSoundPcmXfer>() as u64),
+                )
+                .unwrap();
+
+            let mut stream = Stream {
+                params: PcmParams {
+                    channels: 2,
+                    rate: VIRTIO_SND_PCM_RATE_48000,
+                    ..PcmParams::default()
+                },
+                state: PCMState::Start,
+                ..Stream::default()
+            };
+            stream.requests.push_back(crate::stream::Request::new(
+                payload.len(),
+                Arc::new(msg),
+                Direction::Output,
+            ));
+            let streams = Arc::new(RwLock::new(vec![stream]));
+
+            let pcm = Arc::new(Mutex::new(
+                    PCM::new("default", Direction::Output.into(), false).unwrap(),
+            ));
+            update_pcm(&pcm, 0, &streams).unwrap();
+            {
+                let lck = pcm.lock().unwrap();
+                lck.prepare().unwrap();
+                let io = lck.io_bytes();
+                assert!(!write_samples_io(&lck, &streams, 0, &io).unwrap());
+            }
+            assert!(streams.read().unwrap()[0].requests.is_empty());
+
+            // Closing the PCM flushes the file plugin's buffer.
+            drop(pcm);
+            assert_eq!(std::fs::read(&out).unwrap(), payload);
         }
     }
 }

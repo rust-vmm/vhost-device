@@ -8,6 +8,9 @@ pub fn init_logger() {
     let _ = env_logger::builder().is_test(true).try_init();
 }
 
+#[cfg(test)]
+pub(crate) mod test_utils;
+
 pub mod args;
 pub mod audio_backends;
 pub mod device;

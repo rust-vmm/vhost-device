@@ -40,6 +40,9 @@
 
 - [[#1019]](https://github.com/rust-vmm/vhost-device/pull/1019) vhost-device-sound: increase max queue size to 32768
 
+- [[#1034]](https://github.com/rust-vmm/vhost-device/pull/1034) vhost-device-sound: fix the TX payload length, which
+  was 4 bytes short, so the end of every TX buffer (one frame of S16 stereo) was not played.
+
 ### Deprecated
 
 ## v0.3.0

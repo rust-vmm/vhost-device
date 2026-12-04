@@ -458,7 +458,7 @@ impl VhostUserSoundThread {
             stream_ids.insert(stream_id);
 
             let payload_len = match direction {
-                Direction::Output => reader.available_bytes() - reader.bytes_read(),
+                Direction::Output => reader.available_bytes(),
                 Direction::Input => {
                     let writer = desc_chain
                         .clone()
@@ -946,6 +946,65 @@ mod tests {
                 .expect("writing to succeed");
             t.mem = Some(mem.clone());
             t.process_control(&vring, &audio_backend).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn test_sound_thread_tx_payload_len() {
+        crate::init_logger();
+        let config = SoundConfig::new(false, BackendType::Null);
+
+        let chmaps = Arc::new(RwLock::new(vec![]));
+        let jacks = Arc::new(RwLock::new(vec![]));
+        let queue_indexes = vec![QueueIdx::Event, QueueIdx::Tx, QueueIdx::Rx];
+        let streams = Arc::new(RwLock::new(vec![Stream::default()]));
+        let thread = VhostUserSoundThread::new(chmaps, jacks, queue_indexes, streams.clone(), 1);
+        let mut t = thread.unwrap();
+
+        let audio_backend =
+            RwLock::new(alloc_audio_backend(config.audio_backend, streams).unwrap());
+
+        let addr_hdr = 0x10_0000;
+        let addr_payload = 0x20_0000;
+        let addr_status = 0x30_0000;
+        let hdr_len = size_of::<VirtioSoundPcmXfer>() as u32;
+        let status_len = size_of::<VirtioSoundPcmStatus>() as u32;
+
+        // The null backend drops each TX request at once, and the device
+        // then reports the request's payload length as latency_bytes.
+        for payload_len in [64, 0] {
+            let hdr = RawDescriptor::from(SplitDescriptor::new(addr_hdr, hdr_len, 0, 0));
+            let payload =
+                RawDescriptor::from(SplitDescriptor::new(addr_payload, payload_len, 0, 0));
+            let status = RawDescriptor::from(SplitDescriptor::new(
+                addr_status,
+                status_len,
+                VRING_DESC_F_WRITE as u16,
+                0,
+            ));
+            let descs = if payload_len > 0 {
+                vec![hdr, payload, status]
+            } else {
+                vec![hdr, status]
+            };
+
+            let (vring, mem) = setup_descs(&descs);
+            let xfer = VirtioSoundPcmXfer {
+                stream_id: Le32::from(0u32),
+            };
+            mem.memory()
+                .write_obj(xfer, GuestAddress(addr_hdr))
+                .expect("writing to succeed");
+            t.mem = Some(mem.clone());
+            t.process_io(&vring, &audio_backend, Direction::Output)
+                .unwrap();
+
+            let resp: VirtioSoundPcmStatus = mem
+                .memory()
+                .read_obj(GuestAddress(addr_status))
+                .expect("reading to succeed");
+            assert_eq!(u32::from(resp.status), VIRTIO_SND_S_OK);
+            assert_eq!(u32::from(resp.latency_bytes), payload_len);
         }
     }
 

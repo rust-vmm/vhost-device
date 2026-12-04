@@ -375,7 +375,7 @@ impl Drop for Request {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fmt::Write;
 
     use vhost_user_backend::{VringRwLock, VringT};
@@ -447,7 +447,7 @@ mod tests {
             .unwrap()
     }
 
-    fn iomsg(payload_len: u32, response_len: u32) -> IOMessage {
+    pub(crate) fn iomsg(payload_len: u32, response_len: u32) -> IOMessage {
         let hdr = VirtioSoundPcmHeader::default();
         let memr = GuestMemoryAtomic::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),

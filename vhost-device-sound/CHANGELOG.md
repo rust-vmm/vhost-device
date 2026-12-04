@@ -40,6 +40,9 @@
 
 - [[#1019]](https://github.com/rust-vmm/vhost-device/pull/1019) vhost-device-sound: increase max queue size to 32768
 
+- [[#1035]](https://github.com/rust-vmm/vhost-device/pull/1035) alsa: fix playback to PCMs whose ring buffer alsa-lib
+  does not map with RW access, such as the `file` plugin, by falling back to `snd_pcm_writei()`.
+
 ### Deprecated
 
 ## v0.3.0

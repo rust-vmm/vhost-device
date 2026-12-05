@@ -1138,16 +1138,16 @@ mod tests {
         const NGPIO: u16 = 8;
         let mut gpio_names = vec![
             "gpio0".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio2".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio4".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio6".to_string(),
-            '\0'.to_string(),
+            String::new(),
         ];
         // Controller adds '\0' for each line.
-        let names_size = std::mem::size_of_val(&gpio_names) + gpio_names.len();
+        let names_size: usize = gpio_names.iter().map(|name| name.len() + 1).sum();
 
         let mut device = MockGpioDevice::new(NGPIO);
         device.gpio_names.clear();

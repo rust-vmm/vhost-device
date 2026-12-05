@@ -403,6 +403,9 @@ impl<D: GpioDevice> GpioController<D> {
 
         for offset in 0..ngpio {
             let name = device.gpio_name(offset)?;
+            if name.contains('\0') {
+                return Err(Error::GpioOperationFailed("line name contains NUL"));
+            }
 
             // Create line names
             gpio_names.push_str(&name);
@@ -555,7 +558,7 @@ impl<D: GpioDevice> GpioController<D> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::{mem::size_of_val, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
 
     use super::{Error, *};
     use crate::mock_gpio::MockGpioDevice;
@@ -579,21 +582,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn test_gpio_controller_name_with_nul() {
+        let mut device = MockGpioDevice::new(2);
+        device.gpio_names[1] = "a\0b".to_string();
+
+        assert_eq!(
+            GpioController::new(device).unwrap_err(),
+            Error::GpioOperationFailed("line name contains NUL")
+        );
+    }
+
+    #[test]
     fn test_verify_gpio_controller() {
         const NGPIO: u16 = 8;
         let gpio_names = vec![
             "gpio0".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio2".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio4".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio6".to_string(),
-            '\0'.to_string(),
+            String::new(),
         ];
 
         // Controller adds '\0' for each line.
-        let names_size = size_of_val(&gpio_names) + gpio_names.len();
+        let names_size: usize = gpio_names.iter().map(|name| name.len() + 1).sum();
 
         let mut device = MockGpioDevice::new(NGPIO);
         device.gpio_names.clear();

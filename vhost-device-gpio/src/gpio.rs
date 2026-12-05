@@ -398,7 +398,7 @@ impl<D: GpioDevice> GpioController<D> {
 
         // The gpio's name can be of any length, we are just trying to allocate
         // something reasonable to start with, we can always extend it later.
-        let mut gpio_names = String::with_capacity((ngpio * 10).into());
+        let mut gpio_names = String::with_capacity(usize::from(ngpio) * 10);
         let mut state = Vec::with_capacity(ngpio as usize);
 
         for offset in 0..ngpio {
@@ -569,6 +569,13 @@ pub(crate) mod tests {
             controller.device().num_gpios_calls.load(Ordering::SeqCst),
             1
         );
+    }
+
+    #[test]
+    fn test_gpio_controller_many_lines() {
+        // u16::MAX * 10 does not fit in a u16.
+        let controller = GpioController::new(MockGpioDevice::new(u16::MAX)).unwrap();
+        assert_eq!(controller.num_gpios(), u16::MAX);
     }
 
     #[test]

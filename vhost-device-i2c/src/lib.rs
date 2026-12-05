@@ -30,7 +30,7 @@ pub enum Error {
     #[error("Invalid socket count: {0}")]
     SocketCountInvalid(usize),
     #[error("Failed while parsing adapter identifier")]
-    CoulodNotFindAdapterIdentifier,
+    CouldNotFindAdapterIdentifier,
     #[error("Duplicate adapter detected: {0}")]
     AdapterDuplicate(AdapterIdentifier),
     #[error("Invalid client address: {0}")]
@@ -145,7 +145,7 @@ impl TryFrom<&str> for AdapterConfig {
 
         for identifier_info in adapter_identifiers.iter() {
             let list: Vec<&str> = identifier_info.split(':').collect();
-            let identifier = list.first().ok_or(Error::CoulodNotFindAdapterIdentifier)?;
+            let identifier = list.first().ok_or(Error::CouldNotFindAdapterIdentifier)?;
             let mut adapter = match identifier.parse::<u32>() {
                 Ok(no) => DeviceConfig::new_with_no(no)?,
                 Err(_) => DeviceConfig::new_with_name(identifier)?,

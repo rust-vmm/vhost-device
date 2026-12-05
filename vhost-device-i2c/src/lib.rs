@@ -12,24 +12,21 @@ use core::fmt;
 use std::{
     num::ParseIntError,
     path::PathBuf,
-    process::exit,
     sync::{Arc, RwLock},
     thread::{spawn, JoinHandle},
 };
 
-use clap::Parser;
 use i2c::{I2cDevice, I2cMap, PhysDevice, MAX_I2C_VDEV};
-use log::error;
 use thiserror::Error as ThisError;
 use vhost_user_backend::VhostUserDaemon;
 use vhu_i2c::VhostUserI2cBackend;
 use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, ThisError)]
 /// Errors related to low level i2c helpers
-pub(crate) enum Error {
+pub enum Error {
     #[error("Invalid socket count: {0}")]
     SocketCountInvalid(usize),
     #[error("Failed while parsing adapter identifier")]
@@ -54,27 +51,8 @@ pub(crate) enum Error {
     ServeFailed(vhost_user_backend::Error),
 }
 
-#[derive(Parser, Debug)]
-#[clap(author, version, about, long_about = None)]
-struct I2cArgs {
-    /// Location of vhost-user Unix domain socket. This is suffixed by
-    /// 0,1,2..socket_count-1.
-    #[clap(short, long, value_name = "SOCKET")]
-    socket_path: PathBuf,
-
-    /// Number of guests (sockets) to connect to.
-    #[clap(short = 'c', long, default_value_t = 1)]
-    socket_count: usize,
-
-    /// List of I2C bus and clients in format
-    /// `<bus-name>:<client_addr>[:<client_addr>][,<bus-name>:<client_addr>[:
-    /// <client_addr>]]`.
-    #[clap(short = 'l', long)]
-    device_list: String,
-}
-
 #[derive(Debug, PartialEq)]
-enum AdapterIdentifier {
+pub enum AdapterIdentifier {
     Name(String),
     Number(u32),
 }
@@ -124,7 +102,7 @@ impl DeviceConfig {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct AdapterConfig {
+pub struct AdapterConfig {
     inner: Vec<DeviceConfig>,
 }
 
@@ -185,57 +163,10 @@ impl TryFrom<&str> for AdapterConfig {
 }
 
 #[derive(PartialEq, Debug)]
-struct I2cConfiguration {
-    socket_path: PathBuf,
-    socket_count: usize,
-    devices: AdapterConfig,
-}
-
-impl TryFrom<I2cArgs> for I2cConfiguration {
-    type Error = Error;
-
-    fn try_from(args: I2cArgs) -> Result<Self> {
-        use std::borrow::Cow;
-
-        if args.socket_count == 0 {
-            return Err(Error::SocketCountInvalid(0));
-        }
-
-        let absolute_socket_path = if !args.socket_path.is_absolute() {
-            if let Ok(cwd) = std::env::current_dir() {
-                Cow::Owned(cwd.join(&args.socket_path))
-            } else {
-                Cow::Borrowed(&args.socket_path)
-            }
-        } else {
-            Cow::Borrowed(&args.socket_path)
-        };
-
-        if let Some(parent_dir) = absolute_socket_path.parent() {
-            if !parent_dir.exists() {
-                return Err(Error::PathParseFailure(
-                    args.socket_path.clone(),
-                    format!(
-                        "Parent directory `{}` does not exist.",
-                        parent_dir.display()
-                    ),
-                ));
-            }
-            if !parent_dir.is_dir() {
-                return Err(Error::PathParseFailure(
-                    args.socket_path.clone(),
-                    format!("`{}` is a file, not a directory.", parent_dir.display()),
-                ));
-            }
-        }
-
-        let devices = AdapterConfig::try_from(args.device_list.trim())?;
-        Ok(I2cConfiguration {
-            socket_path: args.socket_path,
-            socket_count: args.socket_count,
-            devices,
-        })
-    }
+pub struct I2cConfiguration {
+    pub socket_path: PathBuf,
+    pub socket_count: usize,
+    pub devices: AdapterConfig,
 }
 
 impl I2cConfiguration {
@@ -258,9 +189,13 @@ impl I2cConfiguration {
     }
 }
 
-fn start_backend<D: 'static + I2cDevice + Send + Sync>(args: I2cArgs) -> Result<()> {
-    let config = I2cConfiguration::try_from(args)?;
+pub fn start_backend(config: I2cConfiguration) -> Result<()> {
+    start_device_backend::<PhysDevice>(config)
+}
 
+fn start_device_backend<D: 'static + I2cDevice + Send + Sync>(
+    config: I2cConfiguration,
+) -> Result<()> {
     // The same i2c_map structure instance is shared between all the guests
     let i2c_map = Arc::new(I2cMap::<D>::new(&config.devices).map_err(Error::I2cFailure)?);
 
@@ -302,21 +237,11 @@ fn start_backend<D: 'static + I2cDevice + Send + Sync>(args: I2cArgs) -> Result<
     Ok(())
 }
 
-fn main() {
-    env_logger::init();
-
-    if let Err(e) = start_backend::<PhysDevice>(I2cArgs::parse()) {
-        error!("{e}");
-        exit(1);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
     use assert_matches::assert_matches;
-    use vhost::vhost_user::Listener;
 
     use super::*;
     use crate::i2c::tests::DummyDevice;
@@ -331,19 +256,17 @@ mod tests {
     }
 
     impl AdapterConfig {
-        pub fn new_with(devices: Vec<DeviceConfig>) -> Self {
+        pub(crate) fn new_with(devices: Vec<DeviceConfig>) -> Self {
             AdapterConfig { inner: devices }
         }
     }
 
-    impl I2cArgs {
-        fn from_args(path: &str, devices: &str, count: usize) -> I2cArgs {
-            I2cArgs {
-                socket_path: path.into(),
-                socket_count: count,
-                device_list: devices.to_string(),
-            }
-        }
+    fn new_config(path: &str, devices: &str, count: usize) -> Result<I2cConfiguration> {
+        Ok(I2cConfiguration {
+            socket_path: path.into(),
+            socket_count: count,
+            devices: AdapterConfig::try_from(devices.trim())?,
+        })
     }
 
     #[test]
@@ -387,51 +310,26 @@ mod tests {
     #[test]
     fn test_parse_failure() {
         let socket_name = "vi2c.sock";
-        let invalid_socket_name = " ./vi2c.sock";
-
-        // Space in filenames
-        let cmd_args = I2cArgs::from_args(invalid_socket_name, " 1:4", 1);
-        // " ./vi2c.sock" will fail because " ." does not exist, while "." exists in
-        // every UNIX directory.
-        assert_matches!(
-            I2cConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::PathParseFailure(p, msg) if p == Path::new(invalid_socket_name) && msg.starts_with("Parent directory `") && msg.ends_with("` does not exist.")
-        );
 
         // Invalid client address
-        let cmd_args = I2cArgs::from_args(socket_name, "1:4d", 5);
+        let config = new_config(socket_name, "1:4d", 5);
         assert_matches!(
-            I2cConfiguration::try_from(cmd_args).unwrap_err(),
+            config.unwrap_err(),
             Error::ParseFailure(e) if e == "4d".parse::<u16>().unwrap_err()
         );
 
-        // Zero socket count
-        let cmd_args = I2cArgs::from_args(socket_name, "1:4", 0);
-        assert_matches!(
-            I2cConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::SocketCountInvalid(0)
-        );
-
         // Duplicate client address: 4
-        let cmd_args = I2cArgs::from_args(socket_name, "1:4,2:32:21,5:4:23", 5);
-        assert_matches!(
-            I2cConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::ClientAddressDuplicate(4)
-        );
+        let config = new_config(socket_name, "1:4,2:32:21,5:4:23", 5);
+        assert_matches!(config.unwrap_err(), Error::ClientAddressDuplicate(4));
     }
 
     #[test]
     fn test_parse_successful() {
         let socket_name = "vi2c.sock";
 
-        // Whitespace prefix/suffix in device list argument
-        let cmd_args = I2cArgs::from_args(socket_name, " 1:4 ", 1);
-        let config = I2cConfiguration::try_from(cmd_args).unwrap();
-        Listener::new(config.socket_path, true).unwrap();
-
         // Valid configuration with number as identifier
-        let cmd_args = I2cArgs::from_args(socket_name, "1:4,2:32:21,5:5:23", 5);
-        let config = I2cConfiguration::try_from(cmd_args).unwrap();
+        let config = new_config(socket_name, "1:4,2:32:21,5:5:23", 5);
+        let config = config.unwrap();
 
         let expected_devices = AdapterConfig::new_with(vec![
             DeviceConfig::new_with(AdapterIdentifier::Number(1), vec![4]),
@@ -448,8 +346,8 @@ mod tests {
         assert_eq!(config, expected_config);
 
         // Valid configuration with name as identifier
-        let cmd_args = I2cArgs::from_args(socket_name, "bus1:4,bus2:32:21,bus5:5:23", 5);
-        let config = I2cConfiguration::try_from(cmd_args).unwrap();
+        let config = new_config(socket_name, "bus1:4,bus2:32:21,bus5:5:23", 5);
+        let config = config.unwrap();
         let expected_devices = AdapterConfig::new_with(vec![
             DeviceConfig::new_with(AdapterIdentifier::Name("bus1".to_string()), vec![4]),
             DeviceConfig::new_with(AdapterIdentifier::Name("bus2".to_string()), vec![32, 21]),
@@ -464,8 +362,8 @@ mod tests {
         assert_eq!(config, expected_config);
 
         //Valid configuration with mixing name and number identifier
-        let cmd_args = I2cArgs::from_args(socket_name, "123asd:4,11:32:21,23:5:23", 5);
-        let config = I2cConfiguration::try_from(cmd_args).unwrap();
+        let config = new_config(socket_name, "123asd:4,11:32:21,23:5:23", 5);
+        let config = config.unwrap();
         let expected_devices = AdapterConfig::new_with(vec![
             DeviceConfig::new_with(AdapterIdentifier::Name("123asd".to_string()), vec![4]),
             DeviceConfig::new_with(AdapterIdentifier::Number(11), vec![32, 21]),
@@ -572,13 +470,15 @@ mod tests {
 
     #[test]
     fn test_fail_listener() {
-        // This will fail the listeners and thread will panic.
+        // This will fail the listeners.
         let socket_name = "~/path/not/present/i2c";
-        let cmd_args = I2cArgs::from_args(socket_name, "1:4,3:5", 5);
+        let config = new_config(socket_name, "1:4,3:5", 5);
 
         assert_matches!(
-            start_backend::<DummyDevice>(cmd_args).unwrap_err(),
-            Error::PathParseFailure(_, _)
+            config
+                .and_then(start_device_backend::<DummyDevice>)
+                .unwrap_err(),
+            Error::ServeFailed(_)
         );
     }
 }

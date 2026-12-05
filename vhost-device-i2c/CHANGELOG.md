@@ -5,6 +5,8 @@
 
 ### Changed
 
+- Split into a library crate and a binary crate
+
 ### Fixed
 
 ### Deprecated

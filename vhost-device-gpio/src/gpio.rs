@@ -16,7 +16,7 @@ use vm_memory::{ByteValued, Le16, Le32};
 
 use crate::virtio_gpio::*;
 
-pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Copy, Clone, Debug, PartialEq, ThisError)]
 /// Errors related to low level gpio helpers
@@ -45,8 +45,7 @@ pub enum Error {
     GpioOldIrqTypeValid(u16),
     #[error("Gpio line-request not configured")]
     GpioLineRequestNotConfigured,
-    #[cfg(test)]
-    #[error("Gpio test Operation failed {0}")]
+    #[error("Gpio operation failed: {0}")]
     GpioOperationFailed(&'static str),
 }
 
@@ -65,23 +64,28 @@ unsafe impl ByteValued for VirtioGpioConfig {}
 
 /// Trait that represents an GPIO Device.
 ///
-/// This trait is introduced for development purposes only, and should not
-/// be used outside of this crate. The purpose of this trait is to provide a
-/// mock implementation for the GPIO driver so that we can test the GPIO
-/// functionality without the need of a physical device.
-pub(crate) trait GpioDevice: Send + Sync + 'static {
-    fn open(device: u32) -> Result<Self>
-    where
-        Self: Sized;
-
+/// The line numbers come from the guest and are not checked: an
+/// implementation must check them.
+pub trait GpioDevice: Send + Sync + 'static {
+    /// The number of lines.
     fn num_gpios(&self) -> Result<u16>;
+    /// The name of a line, empty if it has none; it must not contain NUL.
     fn gpio_name(&self, gpio: u16) -> Result<String>;
+    /// The direction of a line, a `VIRTIO_GPIO_DIRECTION_*` value.
     fn direction(&self, gpio: u16) -> Result<u8>;
+    /// Sets the direction of a line, and its value (0 or 1) for an output.
     fn set_direction(&self, gpio: u16, dir: u8, value: u32) -> Result<()>;
+    /// The value of a line, 0 or 1.
     fn value(&self, gpio: u16) -> Result<u8>;
+    /// Sets the value of an output line, 0 or 1.
     fn set_value(&self, gpio: u16, value: u32) -> Result<()>;
 
+    /// Sets the interrupt type of a line, a `VIRTIO_GPIO_IRQ_TYPE_*` value;
+    /// `VIRTIO_GPIO_IRQ_TYPE_NONE` disables it.
     fn set_irq_type(&self, gpio: u16, value: u16) -> Result<()>;
+    /// Waits a while for an interrupt on a line: true if one came, false if
+    /// not yet, and the backend asks again. Once the interrupt is disabled it
+    /// must return an error, or the waiting thread never ends.
     fn wait_for_interrupt(&self, gpio: u16) -> Result<bool>;
 }
 
@@ -97,11 +101,8 @@ pub(crate) struct PhysDevice {
     state: Vec<Mutex<PhysLineState>>,
 }
 
-impl GpioDevice for PhysDevice {
-    fn open(device: u32) -> Result<Self>
-    where
-        Self: Sized,
-    {
+impl PhysDevice {
+    pub(crate) fn open(device: u32) -> Result<Self> {
         let path = format!("/dev/gpiochip{device}");
         let chip = chip::Chip::open(&path).map_err(Error::GpiodFailed)?;
         let ngpio = chip.info().map_err(Error::GpiodFailed)?.num_lines() as u16;
@@ -121,7 +122,9 @@ impl GpioDevice for PhysDevice {
             state,
         })
     }
+}
 
+impl GpioDevice for PhysDevice {
     fn num_gpios(&self) -> Result<u16> {
         Ok(self.ngpio)
     }
@@ -374,7 +377,7 @@ pub(crate) struct GpioState {
 }
 
 #[derive(Debug)]
-pub(crate) struct GpioController<D: GpioDevice> {
+pub struct GpioController<D: GpioDevice> {
     config: VirtioGpioConfig,
     device: D,
     state: Vec<RwLock<GpioState>>,
@@ -383,7 +386,7 @@ pub(crate) struct GpioController<D: GpioDevice> {
 
 impl<D: GpioDevice> GpioController<D> {
     // Creates a new controller corresponding to `device`.
-    pub(crate) fn new(device: D) -> Result<GpioController<D>> {
+    pub fn new(device: D) -> Result<GpioController<D>> {
         let ngpio = device.num_gpios()?;
 
         // The gpio's name can be of any length, we are just trying to allocate

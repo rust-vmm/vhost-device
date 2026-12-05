@@ -3,13 +3,13 @@
 #[cfg(target_env = "gnu")]
 mod backend;
 #[cfg(target_env = "gnu")]
-mod gpio;
+pub mod gpio;
 #[cfg(all(target_env = "gnu", any(test, feature = "mock_gpio")))]
 mod mock_gpio;
 #[cfg(target_env = "gnu")]
-mod vhu_gpio;
+pub mod vhu_gpio;
 #[cfg(target_env = "gnu")]
-mod virtio_gpio;
+pub mod virtio_gpio;
 
 #[cfg(target_env = "gnu")]
 pub use backend::{start_backend, DeviceConfig, Error, GpioConfiguration, Result};

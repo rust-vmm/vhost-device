@@ -3,6 +3,9 @@
 
 ### Added
 
+- Let other crates serve their own lines through the public
+  `GpioDevice` trait, `GpioController` and `VhostUserGpioBackend`
+
 ### Changed
 
 - Split into a library crate and a binary crate

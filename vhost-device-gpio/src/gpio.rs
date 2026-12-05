@@ -67,7 +67,7 @@ unsafe impl ByteValued for VirtioGpioConfig {}
 /// The line numbers come from the guest and are not checked: an
 /// implementation must check them.
 pub trait GpioDevice: Send + Sync + 'static {
-    /// The number of lines.
+    /// The number of lines, asked once.
     fn num_gpios(&self) -> Result<u16>;
     /// The name of a line, empty if it has none; it must not contain NUL.
     fn gpio_name(&self, gpio: u16) -> Result<String>;
@@ -433,7 +433,7 @@ impl<D: GpioDevice> GpioController<D> {
     }
 
     pub(crate) fn num_gpios(&self) -> u16 {
-        self.device.num_gpios().unwrap()
+        self.config.ngpio.to_native()
     }
 
     fn direction(&self, gpio: u16) -> Result<u8> {
@@ -555,10 +555,21 @@ impl<D: GpioDevice> GpioController<D> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::mem::size_of_val;
+    use std::{mem::size_of_val, sync::atomic::Ordering};
 
     use super::{Error, *};
     use crate::mock_gpio::MockGpioDevice;
+
+    #[test]
+    fn test_gpio_controller_asks_line_count_once() {
+        let controller = GpioController::new(MockGpioDevice::new(8)).unwrap();
+        assert_eq!(controller.num_gpios(), 8);
+        assert_eq!(controller.num_gpios(), 8);
+        assert_eq!(
+            controller.device().num_gpios_calls.load(Ordering::SeqCst),
+            1
+        );
+    }
 
     #[test]
     fn test_verify_gpio_controller() {

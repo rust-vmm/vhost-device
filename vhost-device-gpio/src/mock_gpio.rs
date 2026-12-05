@@ -32,6 +32,7 @@ pub(crate) struct MockGpioDevice {
     pub(crate) wait_for_irq_result: Result<bool>,
     pub(crate) waits_started: AtomicUsize,
     pub(crate) waits_finished: AtomicUsize,
+    pub(crate) num_gpios_calls: AtomicUsize,
 }
 
 impl MockGpioDevice {
@@ -62,6 +63,7 @@ impl MockGpioDevice {
             wait_for_irq_result: Ok(true),
             waits_started: AtomicUsize::new(0),
             waits_finished: AtomicUsize::new(0),
+            num_gpios_calls: AtomicUsize::new(0),
         }
     }
 
@@ -72,6 +74,7 @@ impl MockGpioDevice {
 
 impl GpioDevice for MockGpioDevice {
     fn num_gpios(&self) -> Result<u16> {
+        self.num_gpios_calls.fetch_add(1, Ordering::SeqCst);
         if self.num_gpios_result.is_err() {
             return self.num_gpios_result;
         }

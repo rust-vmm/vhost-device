@@ -102,8 +102,8 @@ struct VirtioI2cInHdr {
 // reading its content from byte array.
 unsafe impl ByteValued for VirtioI2cInHdr {}
 
-pub(crate) struct VhostUserI2cBackend<D: I2cDevice> {
-    i2c_map: Arc<I2cMap<D>>,
+pub struct VhostUserI2cBackend<B: I2cBus> {
+    bus: Arc<B>,
     event_idx: bool,
     exit_consumer: EventConsumer,
     exit_notifier: EventNotifier,
@@ -112,12 +112,12 @@ pub(crate) struct VhostUserI2cBackend<D: I2cDevice> {
 
 type I2cDescriptorChain = DescriptorChain<GuestMemoryLoadGuard<GuestMemoryMmap<()>>>;
 
-impl<D: I2cDevice> VhostUserI2cBackend<D> {
-    pub fn new(i2c_map: Arc<I2cMap<D>>) -> Result<Self> {
+impl<B: I2cBus> VhostUserI2cBackend<B> {
+    pub fn new(bus: Arc<B>) -> Result<Self> {
         let (exit_consumer, exit_notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK)
             .map_err(|_| Error::EventFdFailed)?;
         Ok(VhostUserI2cBackend {
-            i2c_map,
+            bus,
             event_idx: false,
             exit_consumer,
             exit_notifier,
@@ -220,7 +220,7 @@ impl<D: I2cDevice> VhostUserI2cBackend<D> {
 
         let in_hdr = {
             VirtioI2cInHdr {
-                status: match self.i2c_map.transfer(&mut reqs) {
+                status: match self.bus.transfer(&mut reqs) {
                     Ok(()) => VIRTIO_I2C_MSG_OK,
                     Err(_) => VIRTIO_I2C_MSG_ERR,
                 },
@@ -283,7 +283,7 @@ impl<D: I2cDevice> VhostUserI2cBackend<D> {
 }
 
 /// VhostUserBackendMut trait methods
-impl<D: 'static + I2cDevice + Sync + Send> VhostUserBackendMut for VhostUserI2cBackend<D> {
+impl<B: I2cBus> VhostUserBackendMut for VhostUserI2cBackend<B> {
     type Vring = VringRwLock;
     type Bitmap = ();
 

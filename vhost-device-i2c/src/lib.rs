@@ -5,8 +5,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
 
-mod i2c;
-mod vhu_i2c;
+pub mod i2c;
+pub mod vhu_i2c;
 
 use core::fmt;
 use std::{

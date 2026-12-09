@@ -5,7 +5,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0 or BSD-3-Clause
 
-use std::sync::RwLock;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    RwLock,
+};
 
 use log::info;
 
@@ -27,6 +30,9 @@ pub(crate) struct MockGpioDevice {
     set_value_result: Result<()>,
     set_irq_type_result: Result<()>,
     pub(crate) wait_for_irq_result: Result<bool>,
+    pub(crate) waits_started: AtomicUsize,
+    pub(crate) waits_finished: AtomicUsize,
+    pub(crate) num_gpios_calls: AtomicUsize,
 }
 
 impl MockGpioDevice {
@@ -55,19 +61,20 @@ impl MockGpioDevice {
             set_value_result: Ok(()),
             set_irq_type_result: Ok(()),
             wait_for_irq_result: Ok(true),
+            waits_started: AtomicUsize::new(0),
+            waits_finished: AtomicUsize::new(0),
+            num_gpios_calls: AtomicUsize::new(0),
         }
+    }
+
+    pub(crate) fn open(ngpios: u32) -> Result<Self> {
+        Ok(MockGpioDevice::new(ngpios.try_into().unwrap()))
     }
 }
 
 impl GpioDevice for MockGpioDevice {
-    fn open(ngpios: u32) -> Result<Self>
-    where
-        Self: Sized,
-    {
-        Ok(MockGpioDevice::new(ngpios.try_into().unwrap()))
-    }
-
     fn num_gpios(&self) -> Result<u16> {
+        self.num_gpios_calls.fetch_add(1, Ordering::SeqCst);
         if self.num_gpios_result.is_err() {
             return self.num_gpios_result;
         }
@@ -160,5 +167,13 @@ impl GpioDevice for MockGpioDevice {
         }
 
         Ok(true)
+    }
+
+    fn wait_started(&self, _gpio: u16) {
+        self.waits_started.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn wait_finished(&self, _gpio: u16) {
+        self.waits_finished.fetch_add(1, Ordering::SeqCst);
     }
 }

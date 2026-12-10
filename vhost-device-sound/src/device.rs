@@ -458,7 +458,7 @@ impl VhostUserSoundThread {
             stream_ids.insert(stream_id);
 
             let payload_len = match direction {
-                Direction::Output => reader.available_bytes() - reader.bytes_read(),
+                Direction::Output => reader.available_bytes(),
                 Direction::Input => {
                     let writer = desc_chain
                         .clone()

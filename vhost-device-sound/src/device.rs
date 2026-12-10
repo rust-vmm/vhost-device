@@ -708,6 +708,7 @@ mod tests {
     use virtio_queue::{
         desc::{split::Descriptor as SplitDescriptor, RawDescriptor},
         mock::MockSplitQueue,
+        QueueT,
     };
     use vm_memory::{
         Address, Bytes, GuestAddress, GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap,
@@ -974,6 +975,30 @@ mod tests {
             let status: VirtioSoundPcmStatus =
                 mem.memory().read_obj(GuestAddress(0x30_0000)).unwrap();
             assert_eq!(u32::from(status.latency_bytes), len);
+        }
+    }
+
+    #[test]
+    fn test_sound_thread_short_status() {
+        crate::init_logger();
+        let backend =
+            VhostUserSoundBackend::new(SoundConfig::new(false, BackendType::Null)).unwrap();
+        let mut t = backend.threads[0].write().unwrap();
+        let write_only = VRING_DESC_F_WRITE as u16;
+
+        // The status needs 8 bytes; with only 4 the chain must still come back unwritten.
+        for direction in [Direction::Output, Direction::Input] {
+            let (vring, mem) = setup_descs(&[
+                RawDescriptor::from(SplitDescriptor::new(0x10_0000, 4, 0, 0)),
+                RawDescriptor::from(SplitDescriptor::new(0x30_0000, 4, write_only, 0)),
+            ]);
+            t.mem = Some(mem);
+            t.process_io(&vring, &backend.audio_backend, direction)
+                .unwrap();
+            // The null backend keeps RX requests: drop them to complete the message.
+            t.streams.write().unwrap()[0].requests.clear();
+
+            assert_eq!(vring.get_ref().get_queue().next_used(), 1);
         }
     }
 

@@ -464,7 +464,9 @@ impl VhostUserSoundThread {
                         .clone()
                         .writer(&mem)
                         .map_err(|_| Error::DescriptorReadFailed)?;
-                    writer.available_bytes() - size_of::<VirtioSoundPcmStatus>()
+                    writer
+                        .available_bytes()
+                        .saturating_sub(size_of::<VirtioSoundPcmStatus>())
                 }
             };
 

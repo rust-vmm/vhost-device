@@ -291,6 +291,46 @@ pub struct IOMessage {
     vring: VringRwLock,
 }
 
+impl IOMessage {
+    /// Writes the status into the last writable bytes of the chain.
+    fn write_status(&self, resp: VirtioSoundPcmStatus) -> bool {
+        let mem = self.desc_chain.memory();
+
+        let mut writer = match self.desc_chain.clone().writer(mem) {
+            Ok(writer) => writer,
+            Err(err) => {
+                log::error!("Error::DescriptorReadFailed: {err}");
+                return false;
+            }
+        };
+
+        let Some(offset) = writer
+            .available_bytes()
+            .checked_sub(size_of::<VirtioSoundPcmStatus>())
+        else {
+            log::error!(
+                "Descriptor chain {} has no room for the status",
+                self.desc_chain.head_index()
+            );
+            return false;
+        };
+
+        let mut writer_status = match writer.split_at(offset) {
+            Ok(writer_status) => writer_status,
+            Err(err) => {
+                log::error!("Error::DescriptorReadFailed: {err}");
+                return false;
+            }
+        };
+
+        if let Err(err) = writer_status.write_obj(resp) {
+            log::error!("Error::DescriptorWriteFailed: {err}");
+            return false;
+        }
+        true
+    }
+}
+
 impl Drop for IOMessage {
     fn drop(&mut self) {
         let resp = VirtioSoundPcmStatus {
@@ -303,34 +343,13 @@ impl Drop for IOMessage {
         let used_len: u32 = self.used_len.load(std::sync::atomic::Ordering::SeqCst);
         log::trace!("dropping IOMessage {resp:?}");
 
-        let mem = self.desc_chain.memory();
-
-        let mut writer = match self.desc_chain.clone().writer(mem) {
-            Ok(writer) => writer,
-            Err(err) => {
-                log::error!("Error::DescriptorReadFailed: {err}");
-                return;
-            }
+        // Return the chain even without a status, or the guest waits for it forever.
+        let len = if self.write_status(resp) {
+            resp.as_slice().len() as u32 + used_len
+        } else {
+            0
         };
-
-        let offset = writer.available_bytes() - size_of::<VirtioSoundPcmStatus>();
-
-        let mut writer_status = match writer.split_at(offset) {
-            Ok(writer_status) => writer_status,
-            Err(err) => {
-                log::error!("Error::DescriptorReadFailed: {err}");
-                return;
-            }
-        };
-
-        if let Err(err) = writer_status.write_obj(resp) {
-            log::error!("Error::DescriptorWriteFailed: {err}");
-            return;
-        }
-        if let Err(err) = self.vring.add_used(
-            self.desc_chain.head_index(),
-            resp.as_slice().len() as u32 + used_len,
-        ) {
+        if let Err(err) = self.vring.add_used(self.desc_chain.head_index(), len) {
             log::error!("Couldn't add used bytes count to vring: {err}");
         }
         if let Err(err) = self.vring.signal_used_queue() {

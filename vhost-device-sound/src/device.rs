@@ -950,6 +950,32 @@ mod tests {
     }
 
     #[test]
+    fn test_sound_thread_tx_payload_len() {
+        crate::init_logger();
+        let backend =
+            VhostUserSoundBackend::new(SoundConfig::new(false, BackendType::Null)).unwrap();
+        let mut t = backend.threads[0].write().unwrap();
+        let write_only = VRING_DESC_F_WRITE as u16;
+
+        // The null backend drops each request at once, reporting its length as latency_bytes.
+        for len in [64, 0] {
+            // Header (zeroed, so stream 0), payload, status.
+            let (vring, mem) = setup_descs(&[
+                RawDescriptor::from(SplitDescriptor::new(0x10_0000, 4, 0, 0)),
+                RawDescriptor::from(SplitDescriptor::new(0x20_0000, len, 0, 0)),
+                RawDescriptor::from(SplitDescriptor::new(0x30_0000, 8, write_only, 0)),
+            ]);
+            t.mem = Some(mem.clone());
+            t.process_io(&vring, &backend.audio_backend, Direction::Output)
+                .unwrap();
+
+            let status: VirtioSoundPcmStatus =
+                mem.memory().read_obj(GuestAddress(0x30_0000)).unwrap();
+            assert_eq!(u32::from(status.latency_bytes), len);
+        }
+    }
+
+    #[test]
     fn test_sound_backend_no_capture() {
         crate::init_logger();
         for (capture, streams) in [(true, 2), (false, 1)] {

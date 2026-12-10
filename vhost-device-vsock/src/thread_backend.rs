@@ -13,6 +13,7 @@ use std::{
 };
 
 use log::{info, warn};
+use mio::{Interest, Registry};
 use virtio_vsock::packet::{VsockPacket, PKT_HEADER_SIZE};
 use vm_memory::{
     bitmap::BitmapSlice, ReadVolatile, VolatileMemoryError, VolatileSlice, WriteVolatile,
@@ -202,8 +203,8 @@ pub(crate) struct VsockThreadBackend {
     pub stream_map: HashMap<i32, StreamType>,
     /// Host side socket info for listening to new connections from the host.
     backend_info: BackendType,
-    /// epoll for registering new host-side connections.
-    epoll_fd: i32,
+    /// Registry of the poller for new host-side connections.
+    registry: Arc<Registry>,
     /// CID of the guest.
     guest_cid: u64,
     /// Set of allocated local ports.
@@ -224,7 +225,7 @@ impl VsockThreadBackend {
     /// New instance of VsockThreadBackend.
     pub fn new(
         backend_info: BackendType,
-        epoll_fd: i32,
+        registry: Arc<Registry>,
         guest_cid: u64,
         tx_buffer_size: u32,
         groups_set: Arc<RwLock<HashSet<String>>>,
@@ -238,7 +239,7 @@ impl VsockThreadBackend {
             // TODO: think of a better solution
             stream_map: HashMap::new(),
             backend_info,
-            epoll_fd,
+            registry,
             guest_cid,
             local_port_set: HashSet::new(),
             tx_buffer_size,
@@ -280,7 +281,7 @@ impl VsockThreadBackend {
             self.listener_map.remove(&conn.stream.as_raw_fd());
             self.stream_map.remove(&conn.stream.as_raw_fd());
             self.local_port_set.remove(&conn.local_port);
-            VhostUserVsockThread::epoll_unregister(conn.epoll_fd, conn.stream.as_raw_fd())
+            VhostUserVsockThread::epoll_unregister(&conn.registry, conn.stream.as_raw_fd())
                 .unwrap_or_else(|err| {
                     if matches!(&err, Error::EpollRemove(e) if e.kind() == ErrorKind::NotFound) {
                         return;
@@ -354,7 +355,7 @@ impl VsockThreadBackend {
                                 .write()
                                 .unwrap()
                                 .push_back(RawVsockPacket::from_vsock_packet(pkt)?);
-                            let _ = sibling_event_fd.write(1);
+                            let _ = sibling_event_fd.notify();
                         }
                         None => {
                             info!("vsock: dropping packet for cid: {dst_cid:?} due to inactive device");
@@ -398,7 +399,7 @@ impl VsockThreadBackend {
             self.listener_map.remove(&conn.stream.as_raw_fd());
             self.stream_map.remove(&conn.stream.as_raw_fd());
             self.local_port_set.remove(&conn.local_port);
-            VhostUserVsockThread::epoll_unregister(conn.epoll_fd, conn.stream.as_raw_fd())
+            VhostUserVsockThread::epoll_unregister(&conn.registry, conn.stream.as_raw_fd())
                 .unwrap_or_else(|err| {
                     if matches!(&err, Error::EpollRemove(e) if e.kind() == ErrorKind::NotFound) {
                         return;
@@ -494,7 +495,7 @@ impl VsockThreadBackend {
             pkt.dst_port(),
             pkt.src_cid(),
             pkt.src_port(),
-            self.epoll_fd,
+            self.registry.clone(),
             pkt.buf_alloc(),
             self.tx_buffer_size,
         );
@@ -511,9 +512,9 @@ impl VsockThreadBackend {
         self.local_port_set.insert(pkt.dst_port());
 
         VhostUserVsockThread::epoll_register(
-            self.epoll_fd,
+            &self.registry,
             stream_fd,
-            epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+            Interest::READABLE | Interest::WRITABLE,
         )?;
         Ok(())
     }
@@ -549,7 +550,7 @@ mod tests {
     fn test_vsock_thread_backend(backend_info: BackendType) {
         const CID: u64 = 3;
 
-        let epoll_fd = epoll::create(false).unwrap();
+        let registry = Arc::new(mio::Poll::new().unwrap().registry().try_clone().unwrap());
 
         let groups_set: HashSet<String> = vec![GROUP_NAME.to_string()].into_iter().collect();
 
@@ -557,7 +558,7 @@ mod tests {
 
         let mut vtp = VsockThreadBackend::new(
             backend_info,
-            epoll_fd,
+            registry,
             CID,
             CONN_TX_BUF_SIZE,
             Arc::new(RwLock::new(groups_set)),
@@ -688,7 +689,7 @@ mod tests {
         let sibling2_backend =
             Arc::new(VhostUserVsockBackend::new(sibling2_config, cid_map.clone()).unwrap());
 
-        let epoll_fd = epoll::create(false).unwrap();
+        let registry = Arc::new(mio::Poll::new().unwrap().registry().try_clone().unwrap());
 
         let groups_set: HashSet<String> = vec!["groupA", "groupB", "group3"]
             .into_iter()
@@ -697,7 +698,7 @@ mod tests {
 
         let mut vtp = VsockThreadBackend::new(
             BackendType::UnixDomainSocket(vsock_socket_path),
-            epoll_fd,
+            registry,
             CID,
             CONN_TX_BUF_SIZE,
             Arc::new(RwLock::new(groups_set)),

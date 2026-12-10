@@ -40,6 +40,12 @@
 
 - [[#1019]](https://github.com/rust-vmm/vhost-device/pull/1019) vhost-device-sound: increase max queue size to 32768
 
+- [[#1032]](https://github.com/rust-vmm/vhost-device/pull/1032) vhost-device-sound: pass the whole TX payload to
+  the backend, so the last frame of each period is no longer dropped.
+
+- [[#1032]](https://github.com/rust-vmm/vhost-device/pull/1032) vhost-device-sound: don't panic when an I/O
+  buffer has no room for the status, and still return the buffer to the guest.
+
 ### Deprecated
 
 ## v0.3.0

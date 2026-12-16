@@ -3,13 +3,26 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Deprecated
+
+## v0.4.0
+
+### Added
+
 - [#936](https://github.com/rust-vmm/vhost-device/pull/936) vsock: Enable live migrations (snapshot-restore)
 
 ### Changed
 
 ### Fixed
 - [#992](https://github.com/rust-vmm/vhost-device/pull/992) vsock: forward-listen stream polling after guest accepts
+- [#960](https://github.com/rust-vmm/vhost-device/pull/960) vhost_device_vsock: fix wrap-around detection in allocate_local_port
 - [#936](https://github.com/rust-vmm/vhost-device/pull/936) vsock: Access virtqueues only if they are ready
+- [#891](https://github.com/rust-vmm/vhost-device/pull/891) vsock/README: several improvements
+- [#872](https://github.com/rust-vmm/vhost-device/pull/872) vhost-device-vsock: fix conversion to PathBuf
 
 ### Deprecated
 

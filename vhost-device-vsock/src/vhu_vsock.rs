@@ -85,7 +85,8 @@ pub(crate) const VSOCK_FLAGS_SHUTDOWN_RCV: u32 = 1;
 /// data
 pub(crate) const VSOCK_FLAGS_SHUTDOWN_SEND: u32 = 2;
 
-/// Vsock events - `VSOCK_EVENT_TRANSPORT_RESET`: Communication has been interrupted
+/// Vsock events - `VSOCK_EVENT_TRANSPORT_RESET`: Communication has been
+/// interrupted
 pub(crate) const VSOCK_EVENT_TRANSPORT_RESET: u32 = 0;
 
 // Queue mask to select vrings.
@@ -809,8 +810,8 @@ mod tests {
         let state_before_config = save_state(&backend1);
         assert_eq!(state_before_config, vec![0]);
 
-        // 2. Load [0] into a new backend -> no reset pending, activates on
-        //    first config read.
+        // 2. Load [0] into a new backend -> no reset pending, activates on first config
+        //    read.
         let (backend2, cid_map2) = make_backend(2);
         load_state(&backend2, &state_before_config).unwrap();
         assert!(!backend2.driver_read_config.load(Ordering::Acquire));
@@ -826,9 +827,8 @@ mod tests {
         let state_after_config = save_state(&backend2);
         assert_eq!(state_after_config, vec![1]);
 
-        // 4. Load [1] into a new backend -> reset is pending, config reads
-        //    before reset do not activate, and saving again before reset
-        //    completes preserves [1].
+        // 4. Load [1] into a new backend -> reset is pending, config reads before reset
+        //    do not activate, and saving again before reset completes preserves [1].
         let (backend3, cid_map3) = make_backend(3);
         load_state(&backend3, &state_after_config).unwrap();
         assert!(backend3.driver_read_config.load(Ordering::Acquire));

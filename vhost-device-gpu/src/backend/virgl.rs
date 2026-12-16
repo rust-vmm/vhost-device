@@ -28,8 +28,8 @@ use vhost_user_backend::{VringRwLock, VringT};
 use virglrenderer::{
     FenceHandler, Iovec, VirglRenderer, VirglRendererFlags, VirglResource,
     VIRGL_HANDLE_TYPE_MEM_DMABUF, VIRGL_HANDLE_TYPE_MEM_OPAQUE_FD, VIRGL_MAP_CACHE_MASK,
+    VIRGL_RENDERER_BLOB_MEM_HOST3D, VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST,
 };
-use virtio_bindings::virtio_gpu::VIRTIO_GPU_BLOB_MEM_HOST3D;
 use vm_memory::{GuestAddress, GuestMemoryBackend, GuestMemoryMmap, VolatileSlice};
 use vmm_sys_util::eventfd::EventFd;
 
@@ -48,8 +48,7 @@ use crate::{
             ErrInvalidContextId, ErrInvalidParameter, ErrInvalidResourceId, ErrInvalidScanoutId,
             ErrUnspec, OkCapset, OkCapsetInfo, OkMapInfo, OkNoData,
         },
-        VirtioGpuResult, VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST, VIRTIO_GPU_FLAG_INFO_RING_IDX,
-        VIRTIO_GPU_MAX_SCANOUTS,
+        VirtioGpuResult, VIRTIO_GPU_FLAG_INFO_RING_IDX, VIRTIO_GPU_MAX_SCANOUTS,
     },
     renderer::Renderer,
     GpuCapset, GpuConfig,
@@ -176,10 +175,12 @@ impl VirglRendererAdapter {
         let capsets = config.capsets();
         let venus_enabled = capsets.contains(GpuCapset::VENUS);
         let virgl_enabled = capsets.intersects(GpuCapset::VIRGL | GpuCapset::VIRGL2);
+        let drm_enabled = capsets.contains(GpuCapset::DRM);
 
         let virglrenderer_flags = VirglRendererFlags::new()
             .use_virgl(virgl_enabled)
             .use_venus(venus_enabled)
+            .use_drm(drm_enabled)
             .use_render_server(venus_enabled)
             .use_egl(config.flags().use_egl)
             .use_gles(config.flags().use_gles)
@@ -755,8 +756,8 @@ impl Renderer for VirglRendererAdapter {
 
         if !vecs.is_empty() {
             virgl_iovecs = Some(sglist_to_iovecs(&vecs[..], mem).map_err(|_| ErrUnspec)?);
-            if resource_create_blob.blob_mem == VIRTIO_GPU_BLOB_MEM_HOST3D {
-                resource_create_blob.blob_mem = VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST;
+            if resource_create_blob.blob_mem == VIRGL_RENDERER_BLOB_MEM_HOST3D {
+                resource_create_blob.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST;
             }
         }
 

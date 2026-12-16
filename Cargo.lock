@@ -2549,9 +2549,9 @@ dependencies = [
 
 [[package]]
 name = "virglrenderer"
-version = "0.1.6"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d3c093d78f4dd4fa9d9e29d5a91a29445d1df2e7f71e64f046d147b6ec7dac2"
+checksum = "3f8ed3ce98abc59cb9c9251e0a459e661980800dbb69800dee24d6b8acfe8cc8"
 dependencies = [
  "libc",
  "log",

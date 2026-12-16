@@ -11,6 +11,7 @@
 
 ### Changed
 
+- [[#1040]] (https://github.com/rust-vmm/vhost-device/pull/1040) vhost-device-gpu: Bump to virglrenderer 0.1.7 and enable DRM init
 - [[#1026]] (https://github.com/rust-vmm/vhost-device/pull/1026) vhost-device-gpu: Set num_scanouts to 0 in headless mode
 
 ### Fixed

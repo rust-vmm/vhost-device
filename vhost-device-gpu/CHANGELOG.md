@@ -3,6 +3,16 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Deprecated
+
+## v0.3.0
+
+### Added
+
 - [[#1027]] (https://github.com/rust-vmm/vhost-device/pull/1027) vhost-device-gpu: Add VIRTIO_GPU_CAPSET_DRM support
 - [[#988]] (https://github.com/rust-vmm/vhost-device/pull/988) vhost-device-gpu: Add blob resource support and Venus capset for virglrenderer backend
 - [[#945]] (https://github.com/rust-vmm/vhost-device/pull/945) Implement RESOURCE_ASSIGN_UUID command
@@ -13,6 +23,8 @@
 
 - [[#1040]] (https://github.com/rust-vmm/vhost-device/pull/1040) vhost-device-gpu: Bump to virglrenderer 0.1.7 and enable DRM init
 - [[#1026]] (https://github.com/rust-vmm/vhost-device/pull/1026) vhost-device-gpu: Set num_scanouts to 0 in headless mode
+- [[#1017]] (https://github.com/rust-vmm/vhost-device/pull/1017) gpu: bump backing entry limit to 16384 matching QEMU
+- [[#931]] (https://github.com/rust-vmm/vhost-device/pull/931) vhost-device-gpu: Refactor GpuConfig creation
 
 ### Fixed
 - [[#969] (https://github.com/rust-vmm/vhost-device/pull/970) vhost-device-gpu: Fix get_capset_info parameter

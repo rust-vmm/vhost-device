@@ -89,8 +89,9 @@ pub(crate) struct VhostUserVsockThread {
     /// Used to alternate between the RX queues to prevent the starvation of one
     /// by the other.
     last_processed: RxQueueType,
-    /// Backend and sibling vm connections will be dropped until this is set to true, typically
-    /// when communication with the driver has been established.
+    /// Backend and sibling vm connections will be dropped until this is set to
+    /// true, typically when communication with the driver has been
+    /// established.
     active: bool,
 }
 
@@ -823,8 +824,9 @@ impl VhostUserVsockThread {
         Ok(())
     }
 
-    /// Sends a TRANSPORT_RESET event to the guest driver. Returns true if it was able to send it,
-    /// false if there were no buffers available in the vring.
+    /// Sends a TRANSPORT_RESET event to the guest driver. Returns true if it
+    /// was able to send it, false if there were no buffers available in the
+    /// vring.
     pub fn reset_transport(&mut self, vring: &VringRwLock, event_idx: bool) -> Result<bool> {
         let mut vring_mut = vring.get_mut();
         let queue = vring_mut.get_queue_mut();

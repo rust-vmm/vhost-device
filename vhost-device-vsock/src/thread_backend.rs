@@ -530,6 +530,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use tempfile::tempdir;
+    use vhost_user_backend::VhostUserBackend;
     use virtio_vsock::packet::{VsockPacket, PKT_HEADER_SIZE};
     #[cfg(feature = "backend_vsock")]
     use vsock::{VsockListener, VMADDR_CID_ANY, VMADDR_CID_LOCAL};
@@ -538,7 +539,6 @@ mod tests {
     #[cfg(feature = "backend_vsock")]
     use crate::vhu_vsock::VsockProxyInfo;
     use crate::vhu_vsock::{BackendType, VhostUserVsockBackend, VsockConfig, VSOCK_OP_RW};
-    use vhost_user_backend::VhostUserBackend;
 
     const DATA_LEN: usize = 16;
     const CONN_TX_BUF_SIZE: u32 = 64 * 1024;
@@ -723,8 +723,8 @@ mod tests {
             .unwrap()
             .copy_from(&[0x01u8, 0x12u8, 0x23u8, 0x34u8]);
 
-        // The packet will be dropped silently because the thread won't activate until the config
-        // is read.
+        // The packet will be dropped silently because the thread won't activate until
+        // the config is read.
         vtp.send_pkt(&packet).unwrap();
         assert_eq!(
             vtp.recv_raw_pkt(&mut packet).unwrap_err().to_string(),

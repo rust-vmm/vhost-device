@@ -33,14 +33,15 @@ use std::{
 use bitflags::bitflags;
 use clap::ValueEnum;
 use log::info;
-#[cfg(feature = "backend-virgl")]
-use rutabaga_gfx::{
-    RUTABAGA_CAPSET_DRM, RUTABAGA_CAPSET_VENUS, RUTABAGA_CAPSET_VIRGL, RUTABAGA_CAPSET_VIRGL2,
-};
 #[cfg(feature = "backend-gfxstream")]
 use rutabaga_gfx::{RUTABAGA_CAPSET_GFXSTREAM_GLES, RUTABAGA_CAPSET_GFXSTREAM_VULKAN};
 use thiserror::Error as ThisError;
 use vhost_user_backend::VhostUserDaemon;
+#[cfg(feature = "backend-virgl")]
+use virglrenderer::{
+    VIRGL_RENDERER_CAPSET_DRM, VIRGL_RENDERER_CAPSET_VENUS, VIRGL_RENDERER_CAPSET_VIRGL,
+    VIRGL_RENDERER_CAPSET_VIRGL2,
+};
 use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
 
 use crate::{device::VhostUserGpuBackend, protocol::VIRTIO_GPU_MAX_SCANOUTS};
@@ -78,13 +79,13 @@ bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct GpuCapset: u64 {
         #[cfg(feature = "backend-virgl")]
-        const VIRGL = 1 << RUTABAGA_CAPSET_VIRGL as u64;
+        const VIRGL = 1 << VIRGL_RENDERER_CAPSET_VIRGL as u64;
         #[cfg(feature = "backend-virgl")]
-        const VIRGL2 = 1 << RUTABAGA_CAPSET_VIRGL2 as u64;
+        const VIRGL2 = 1 << VIRGL_RENDERER_CAPSET_VIRGL2 as u64;
         #[cfg(feature = "backend-virgl")]
-        const VENUS = 1 << RUTABAGA_CAPSET_VENUS as u64;
+        const VENUS = 1 << VIRGL_RENDERER_CAPSET_VENUS as u64;
         #[cfg(feature = "backend-virgl")]
-        const DRM = 1 << RUTABAGA_CAPSET_DRM as u64;
+        const DRM = 1 << VIRGL_RENDERER_CAPSET_DRM as u64;
         #[cfg(feature = "backend-virgl")]
         const ALL_VIRGLRENDERER_CAPSETS = Self::VIRGL.bits() | Self::VIRGL2.bits() | Self::VENUS.bits() | Self::DRM.bits();
 

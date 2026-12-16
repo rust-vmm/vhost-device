@@ -2,31 +2,33 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
     io::{self, BufRead, BufReader, Write},
     iter::FromIterator,
     num::Wrapping,
     ops::Deref,
     os::unix::{
         net::{UnixListener, UnixStream},
-        prelude::{AsRawFd, FromRawFd, RawFd},
+        prelude::{AsRawFd, RawFd},
     },
     sync::{
         mpsc::{self, Sender},
         Arc, RwLock,
     },
     thread,
+    time::Duration,
 };
 
-use log::{error, warn};
+use log::warn;
+use mio::{event::Event, unix::SourceFd, Events, Interest, Poll, Registry, Token};
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+use vhost_user_backend::EventSet;
 use vhost_user_backend::{VringEpollHandler, VringRwLock, VringT};
 use virtio_queue::{QueueOwnedT, QueueT};
 use virtio_vsock::packet::{VsockPacket, PKT_HEADER_SIZE};
 use vm_memory::{GuestAddressSpace, GuestMemoryAtomic, GuestMemoryMmap};
-use vmm_sys_util::{
-    epoll::EventSet,
-    eventfd::{EventFd, EFD_NONBLOCK},
-};
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use vmm_sys_util::epoll::EventSet;
+use vmm_sys_util::event::{new_event_consumer_and_notifier, EventConsumer, EventFlag};
 #[cfg(feature = "backend_vsock")]
 use vsock::{VsockListener, VMADDR_CID_ANY};
 
@@ -69,8 +71,13 @@ pub(crate) struct VhostUserVsockThread {
     backend_info: BackendType,
     /// Host socket raw file descriptor and listener.
     host_listeners_map: HashMap<i32, ListenerType>,
-    /// epoll fd to which new host connections are added.
-    epoll_file: File,
+    /// Poller to which new host connections are added.
+    poll: Poll,
+    /// Registry of `poll`, shared with the connections.
+    registry: Arc<Registry>,
+    /// Listeners whose accept failed, re-armed once the pending events are handled, since
+    /// their queued connections raise no new edge.
+    listeners_to_rearm: Vec<RawFd>,
     /// VsockThreadBackend instance.
     pub thread_backend: VsockThreadBackend,
     /// CID of the guest.
@@ -81,10 +88,10 @@ pub(crate) struct VhostUserVsockThread {
     local_port: Wrapping<u32>,
     /// The tx buffer size
     tx_buffer_size: u32,
-    /// EventFd to notify this thread for custom events. Currently used to
+    /// Consumer of the notifications for custom events. Currently used to
     /// notify this thread to process raw vsock packets sent from a sibling
     /// VM.
-    pub sibling_event_fd: EventFd,
+    pub sibling_event_fd: EventConsumer,
     /// Keeps track of which RX queue was processed first in the last iteration.
     /// Used to alternate between the RX queues to prevent the starvation of one
     /// by the other.
@@ -126,19 +133,19 @@ impl VhostUserVsockThread {
             }
         }
 
-        let epoll_fd = epoll::create(true).map_err(Error::EpollFdCreate)?;
-        // SAFETY: Safe as the fd is guaranteed to be valid here.
-        let epoll_file = unsafe { File::from_raw_fd(epoll_fd) };
+        let poll = Poll::new().map_err(Error::EpollFdCreate)?;
+        let registry = Arc::new(poll.registry().try_clone().map_err(Error::EpollFdCreate)?);
 
         let mut groups = groups;
         let groups_set: Arc<RwLock<HashSet<String>>> =
             Arc::new(RwLock::new(HashSet::from_iter(groups.drain(..))));
 
-        let sibling_event_fd = EventFd::new(EFD_NONBLOCK).map_err(Error::EventFdCreate)?;
+        let (sibling_event_fd, sibling_event_notifier) =
+            new_event_consumer_and_notifier(EventFlag::NONBLOCK).map_err(Error::EventFdCreate)?;
 
         let thread_backend = VsockThreadBackend::new(
             backend_info.clone(),
-            epoll_fd,
+            registry.clone(),
             guest_cid,
             tx_buffer_size,
             groups_set.clone(),
@@ -151,10 +158,7 @@ impl VhostUserVsockThread {
                 return Err(Error::CidAlreadyInUse);
             }
 
-            cid_map.insert(
-                guest_cid,
-                (None, groups_set, sibling_event_fd.try_clone().unwrap()),
-            );
+            cid_map.insert(guest_cid, (None, groups_set, sibling_event_notifier));
         }
         let (sender, receiver) = mpsc::channel::<EventData>();
         thread::spawn(move || loop {
@@ -171,7 +175,9 @@ impl VhostUserVsockThread {
             event_idx: false,
             backend_info: backend_info.clone(),
             host_listeners_map,
-            epoll_file,
+            poll,
+            registry,
+            listeners_to_rearm: Vec::new(),
             thread_backend,
             guest_cid,
             sender,
@@ -183,7 +189,11 @@ impl VhostUserVsockThread {
         };
 
         for host_raw_fd in thread.host_listeners_map.keys() {
-            VhostUserVsockThread::epoll_register(epoll_fd, *host_raw_fd, epoll::Events::EPOLLIN)?;
+            VhostUserVsockThread::epoll_register(
+                &thread.registry,
+                *host_raw_fd,
+                Interest::READABLE,
+            )?;
         }
 
         Ok(thread)
@@ -220,41 +230,29 @@ impl VhostUserVsockThread {
             event_data.vring.signal_used_queue().unwrap();
         }
     }
-    /// Register a file with an epoll to listen for events in evset.
-    pub fn epoll_register(epoll_fd: RawFd, fd: RawFd, evset: epoll::Events) -> Result<()> {
-        epoll::ctl(
-            epoll_fd,
-            epoll::ControlOptions::EPOLL_CTL_ADD,
-            fd,
-            epoll::Event::new(evset, fd as u64),
-        )
-        .map_err(Error::EpollAdd)?;
+    /// Register a file with the poller to listen for events in `interest`.
+    pub fn epoll_register(registry: &Registry, fd: RawFd, interest: Interest) -> Result<()> {
+        registry
+            .register(&mut SourceFd(&fd), Token(fd as usize), interest)
+            .map_err(Error::EpollAdd)?;
 
         Ok(())
     }
 
-    /// Remove a file from the epoll.
-    pub fn epoll_unregister(epoll_fd: RawFd, fd: RawFd) -> Result<()> {
-        epoll::ctl(
-            epoll_fd,
-            epoll::ControlOptions::EPOLL_CTL_DEL,
-            fd,
-            epoll::Event::new(epoll::Events::empty(), 0),
-        )
-        .map_err(Error::EpollRemove)?;
+    /// Remove a file from the poller.
+    pub fn epoll_unregister(registry: &Registry, fd: RawFd) -> Result<()> {
+        registry
+            .deregister(&mut SourceFd(&fd))
+            .map_err(Error::EpollRemove)?;
 
         Ok(())
     }
 
-    /// Modify the events we listen to for the fd in the epoll.
-    pub fn epoll_modify(epoll_fd: RawFd, fd: RawFd, evset: epoll::Events) -> Result<()> {
-        epoll::ctl(
-            epoll_fd,
-            epoll::ControlOptions::EPOLL_CTL_MOD,
-            fd,
-            epoll::Event::new(evset, fd as u64),
-        )
-        .map_err(Error::EpollModify)?;
+    /// Modify the events we listen to for the fd in the poller.
+    pub fn epoll_modify(registry: &Registry, fd: RawFd, interest: Interest) -> Result<()> {
+        registry
+            .reregister(&mut SourceFd(&fd), Token(fd as usize), interest)
+            .map_err(Error::EpollModify)?;
 
         Ok(())
     }
@@ -273,9 +271,9 @@ impl VhostUserVsockThread {
             Some(self.thread_backend.raw_pkts_queue.clone());
     }
 
-    /// Return raw file descriptor of the epoll file.
+    /// Return raw file descriptor of the poller.
     fn get_epoll_fd(&self) -> RawFd {
-        self.epoll_file.as_raw_fd()
+        self.poll.as_raw_fd()
     }
 
     /// Register our listeners in the VringEpollHandler
@@ -294,15 +292,18 @@ impl VhostUserVsockThread {
 
     /// Process a BACKEND_EVENT received by VhostUserVsockBackend.
     pub fn process_backend_evt(&mut self, _evset: EventSet) {
-        let mut epoll_events = vec![epoll::Event::new(epoll::Events::empty(), 0); 32];
-        'epoll: loop {
-            match epoll::wait(self.epoll_file.as_raw_fd(), 0, epoll_events.as_mut_slice()) {
-                Ok(ev_cnt) => {
-                    for evt in epoll_events.iter().take(ev_cnt) {
-                        self.handle_event(
-                            evt.data as RawFd,
-                            epoll::Events::from_bits(evt.events).unwrap(),
-                        );
+        let mut events = Events::with_capacity(32);
+        // The poller is registered edge triggered, so handle events until none is left.
+        loop {
+            match self.poll.poll(&mut events, Some(Duration::ZERO)) {
+                Ok(()) => {
+                    if events.is_empty() {
+                        break;
+                    }
+                    for evt in events.iter() {
+                        if let Ok(fd) = RawFd::try_from(evt.token().0) {
+                            self.handle_event(fd, evt);
+                        }
                     }
                 }
                 Err(e) => {
@@ -310,75 +311,99 @@ impl VhostUserVsockThread {
                         continue;
                     }
                     warn!("failed to consume new epoll event");
+                    break;
                 }
             }
-            break 'epoll;
+        }
+        for fd in std::mem::take(&mut self.listeners_to_rearm) {
+            if let Err(err) = Self::epoll_modify(&self.registry, fd, Interest::READABLE) {
+                warn!("Failed to re-arm listener {fd}: {err:?}");
+            }
         }
     }
 
     /// Handle a BACKEND_EVENT by either accepting a new connection or
     /// forwarding a request to the appropriate connection object.
-    fn handle_event(&mut self, fd: RawFd, evset: epoll::Events) {
-        if let Some(listener) = self.host_listeners_map.get(&fd) {
-            // This is a new connection initiated by an application running on the host
-            match listener {
-                ListenerType::Unix(unix_listener) => {
-                    let conn = unix_listener.accept().map_err(Error::UnixAccept);
-                    if self.active && self.mem.is_some() {
-                        conn.and_then(|(stream, _)| {
+    fn handle_event(&mut self, fd: RawFd, evt: &Event) {
+        // As with epoll, end of file and errors are reported as readable.
+        let readable = evt.is_readable() || evt.is_read_closed() || evt.is_error();
+        let writable = evt.is_writable();
+
+        if self.host_listeners_map.contains_key(&fd) {
+            // This is a new connection initiated by an application running on the host. The
+            // listener is edge triggered, so accept every pending connection.
+            while let Some(listener) = self.host_listeners_map.get(&fd) {
+                match listener {
+                    ListenerType::Unix(unix_listener) => {
+                        let (stream, _) = match unix_listener.accept() {
+                            Ok(conn) => conn,
+                            Err(err) => match err.kind() {
+                                io::ErrorKind::WouldBlock => return,
+                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted => {
+                                    continue
+                                }
+                                _ => {
+                                    let err = Error::UnixAccept(err);
+                                    warn!("Unable to accept new local connection: {err:?}");
+                                    self.listeners_to_rearm.push(fd);
+                                    break;
+                                }
+                            },
+                        };
+                        // If we aren't ready to process requests, the connection is accepted and
+                        // immediately closed.
+                        if self.active && self.mem.is_some() {
                             stream
                                 .set_nonblocking(true)
                                 .map(|_| stream)
                                 .map_err(Error::UnixAccept)
-                        })
-                        .and_then(|stream| self.add_stream_listener(stream))
-                        .unwrap_or_else(|err| {
-                            warn!("Unable to accept new local connection: {err:?}");
-                        });
-                    } else {
-                        // If we aren't ready to process requests, accept and immediately close
-                        // the connection.
-                        conn.map(drop).unwrap_or_else(|err| {
-                            warn!("Error closing an incoming connection: {err:?}");
-                        });
-                    }
-                }
-                #[cfg(feature = "backend_vsock")]
-                ListenerType::Vsock(vsock_listener) => {
-                    let conn = vsock_listener.accept().map_err(Error::VsockAccept);
-                    if self.active && self.mem.is_some() {
-                        match conn {
-                            Ok((stream, addr)) => {
-                                if let Err(err) = stream.set_nonblocking(true) {
-                                    warn!("Failed to set stream to non-blocking: {err:?}");
-                                    return;
-                                }
-
-                                let peer_port = match vsock_listener.local_addr() {
-                                    Ok(listener_addr) => listener_addr.port(),
-                                    Err(err) => {
-                                        warn!("Failed to get peer address: {err:?}");
-                                        return;
-                                    }
-                                };
-
-                                let local_port = addr.port();
-                                let stream_raw_fd = stream.as_raw_fd();
-                                self.add_new_connection_from_host(
-                                    stream_raw_fd,
-                                    StreamType::Vsock(stream),
-                                    local_port,
-                                    peer_port,
-                                );
-                            }
-                            Err(err) => {
-                                warn!("Unable to accept new local connection: {err:?}");
-                            }
+                                .and_then(|stream| self.add_stream_listener(stream))
+                                .unwrap_or_else(|err| {
+                                    warn!("Unable to accept new local connection: {err:?}");
+                                });
                         }
-                    } else {
-                        conn.map(drop).unwrap_or_else(|err| {
-                            warn!("Error closing an incoming connection: {err:?}");
-                        });
+                    }
+                    #[cfg(feature = "backend_vsock")]
+                    ListenerType::Vsock(vsock_listener) => {
+                        let (stream, addr) = match vsock_listener.accept() {
+                            Ok(conn) => conn,
+                            Err(err) => match err.kind() {
+                                io::ErrorKind::WouldBlock => return,
+                                io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted => {
+                                    continue
+                                }
+                                _ => {
+                                    let err = Error::VsockAccept(err);
+                                    warn!("Unable to accept new local connection: {err:?}");
+                                    self.listeners_to_rearm.push(fd);
+                                    break;
+                                }
+                            },
+                        };
+                        if !self.active || self.mem.is_none() {
+                            continue;
+                        }
+                        if let Err(err) = stream.set_nonblocking(true) {
+                            warn!("Failed to set stream to non-blocking: {err:?}");
+                            continue;
+                        }
+
+                        let peer_port = match vsock_listener.local_addr() {
+                            Ok(listener_addr) => listener_addr.port(),
+                            Err(err) => {
+                                warn!("Failed to get peer address: {err:?}");
+                                continue;
+                            }
+                        };
+
+                        let local_port = addr.port();
+                        let stream_raw_fd = stream.as_raw_fd();
+                        self.add_new_connection_from_host(
+                            stream_raw_fd,
+                            StreamType::Vsock(stream),
+                            local_port,
+                            peer_port,
+                        );
                     }
                 }
             }
@@ -389,7 +414,7 @@ impl VhostUserVsockThread {
                 self.thread_backend.listener_map.entry(fd)
             {
                 // New connection from the host
-                if evset.bits() != epoll::Events::EPOLLIN.bits() {
+                if !readable || writable {
                     // Has to be EPOLLIN as it was not connected previously
                     return;
                 }
@@ -404,7 +429,7 @@ impl VhostUserVsockThread {
                 match stream {
                     #[cfg(feature = "backend_vsock")]
                     StreamType::Vsock(_) => {
-                        error!("Stream type should not be of type vsock");
+                        log::error!("Stream type should not be of type vsock");
                     }
                     StreamType::Unix(ref mut unix_stream) => {
                         // Local peer is sending a "connect PORT\n" command
@@ -428,7 +453,7 @@ impl VhostUserVsockThread {
                         self.add_new_connection_from_host(fd, stream, local_port, peer_port);
 
                         // wait till guest accepts connection before forwarding data
-                        if let Err(err) = Self::epoll_unregister(self.get_epoll_fd(), fd) {
+                        if let Err(err) = Self::epoll_unregister(&self.registry, fd) {
                             warn!(
                                 "Failed to unregister local stream before guest response: {:?}",
                                 err
@@ -439,28 +464,23 @@ impl VhostUserVsockThread {
             } else {
                 // Previously connected connection
 
-                // Get epoll fd before getting conn as that takes self mut ref
-                let epoll_fd = self.get_epoll_fd();
                 let key = self.thread_backend.listener_map.get(&fd).unwrap();
                 let conn = self.thread_backend.conn_map.get_mut(key).unwrap();
 
-                if evset.bits() == epoll::Events::EPOLLOUT.bits() {
+                if writable && !readable {
                     // Flush any remaining data from the tx buffer
                     match conn.tx_buf.flush_to(&mut conn.stream) {
                         Ok(cnt) => {
+                            // EPOLLOUT is edge triggered, so it stays enabled when the
+                            // buffer is empty; an edge with nothing to flush needs no
+                            // credit update.
                             if cnt > 0 {
                                 conn.fwd_cnt += Wrapping(cnt as u32);
                                 conn.rx_queue.enqueue(RxOps::CreditUpdate);
-                            } else {
-                                // If no remaining data to flush, try to disable EPOLLOUT
-                                if Self::epoll_modify(epoll_fd, fd, epoll::Events::EPOLLIN).is_err()
-                                {
-                                    error!("Failed to disable EPOLLOUT");
-                                }
+                                self.thread_backend
+                                    .backend_rxq
+                                    .push_back(ConnMapKey::new(conn.local_port, conn.peer_port));
                             }
-                            self.thread_backend
-                                .backend_rxq
-                                .push_back(ConnMapKey::new(conn.local_port, conn.peer_port));
                         }
                         Err(e) => {
                             log::debug!("Error: {e:?}");
@@ -471,7 +491,7 @@ impl VhostUserVsockThread {
 
                 // Unregister stream from the epoll, register when connection is
                 // established with the guest
-                Self::epoll_unregister(self.epoll_file.as_raw_fd(), fd).unwrap();
+                Self::epoll_unregister(&self.registry, fd).unwrap();
 
                 // Enqueue a read request
                 conn.rx_queue.enqueue(RxOps::Rw);
@@ -503,7 +523,7 @@ impl VhostUserVsockThread {
             local_port,
             self.guest_cid,
             peer_port,
-            self.get_epoll_fd(),
+            self.registry.clone(),
             self.tx_buffer_size,
         );
         new_conn.rx_queue.enqueue(RxOps::Request);
@@ -577,11 +597,7 @@ impl VhostUserVsockThread {
         self.thread_backend
             .stream_map
             .insert(stream_fd, StreamType::Unix(stream));
-        VhostUserVsockThread::epoll_register(
-            self.get_epoll_fd(),
-            stream_fd,
-            epoll::Events::EPOLLIN,
-        )?;
+        VhostUserVsockThread::epoll_register(&self.registry, stream_fd, Interest::READABLE)?;
 
         Ok(())
     }
@@ -894,7 +910,6 @@ mod tests {
 
     use tempfile::tempdir;
     use vm_memory::GuestAddress;
-    use vmm_sys_util::eventfd::EventFd;
     #[cfg(feature = "backend_vsock")]
     use vsock::{VsockStream, VMADDR_CID_LOCAL};
 
@@ -905,8 +920,8 @@ mod tests {
     const CONN_TX_BUF_SIZE: u32 = 64 * 1024;
 
     impl VhostUserVsockThread {
-        fn get_epoll_file(&self) -> &File {
-            &self.epoll_file
+        fn get_registry(&self) -> Arc<Registry> {
+            self.registry.clone()
         }
     }
 
@@ -919,7 +934,7 @@ mod tests {
         assert!(t.is_ok());
 
         let mut t = t.unwrap();
-        let epoll_fd = t.get_epoll_file().as_raw_fd();
+        let registry = t.get_registry();
 
         let mem = GuestMemoryAtomic::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
@@ -927,23 +942,15 @@ mod tests {
 
         t.mem = Some(mem.clone());
 
-        let dummy_fd = EventFd::new(0).unwrap();
+        let (dummy_fd, mut dummy_peer) = UnixStream::pair().unwrap();
 
-        VhostUserVsockThread::epoll_register(
-            epoll_fd,
-            dummy_fd.as_raw_fd(),
-            epoll::Events::EPOLLOUT,
-        )
-        .unwrap();
-        VhostUserVsockThread::epoll_modify(epoll_fd, dummy_fd.as_raw_fd(), epoll::Events::EPOLLIN)
+        VhostUserVsockThread::epoll_register(&registry, dummy_fd.as_raw_fd(), Interest::WRITABLE)
             .unwrap();
-        VhostUserVsockThread::epoll_unregister(epoll_fd, dummy_fd.as_raw_fd()).unwrap();
-        VhostUserVsockThread::epoll_register(
-            epoll_fd,
-            dummy_fd.as_raw_fd(),
-            epoll::Events::EPOLLIN,
-        )
-        .unwrap();
+        VhostUserVsockThread::epoll_modify(&registry, dummy_fd.as_raw_fd(), Interest::READABLE)
+            .unwrap();
+        VhostUserVsockThread::epoll_unregister(&registry, dummy_fd.as_raw_fd()).unwrap();
+        VhostUserVsockThread::epoll_register(&registry, dummy_fd.as_raw_fd(), Interest::READABLE)
+            .unwrap();
 
         let vring = VringRwLock::new(mem, 0x1000).unwrap();
         vring.set_queue_info(0x100, 0x200, 0x300).unwrap();
@@ -973,7 +980,7 @@ mod tests {
             used_len: 0,
         });
 
-        dummy_fd.write(1).unwrap();
+        dummy_peer.write_all(&[1]).unwrap();
 
         t.process_backend_evt(EventSet::empty());
     }
@@ -1024,9 +1031,13 @@ mod tests {
         )
         .unwrap();
         t.activate();
-        assert!(VhostUserVsockThread::epoll_register(-1, -1, epoll::Events::EPOLLIN).is_err());
-        assert!(VhostUserVsockThread::epoll_modify(-1, -1, epoll::Events::EPOLLIN).is_err());
-        assert!(VhostUserVsockThread::epoll_unregister(-1, -1).is_err());
+        let registry = t.get_registry();
+        assert!(VhostUserVsockThread::epoll_register(&registry, -1, Interest::READABLE).is_err());
+        assert!(VhostUserVsockThread::epoll_modify(&registry, -1, Interest::READABLE).is_err());
+        // kqueue ignores the removal of an fd it does not watch.
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert!(VhostUserVsockThread::epoll_unregister(&registry, -1).is_err());
+        }
 
         let mem = GuestMemoryAtomic::new(
             GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
@@ -1100,6 +1111,128 @@ mod tests {
         uds.read(&mut buf).unwrap_err();
 
         t.process_backend_evt(EventSet::empty());
+
+        test_dir.close().unwrap();
+    }
+
+    #[test]
+    fn test_vsock_thread_rearms_listener_after_accept_error() {
+        let groups: Vec<String> = vec![String::from("default")];
+        let cid_map: Arc<RwLock<CidMap>> = Arc::new(RwLock::new(HashMap::new()));
+
+        let test_dir = tempdir().expect("Could not create a temp test directory.");
+        let vsock_path = test_dir.path().join("test_vsock_thread_rearm.vsock");
+
+        let mut t = VhostUserVsockThread::new(
+            BackendType::UnixDomainSocket(vsock_path.clone()),
+            3,
+            CONN_TX_BUF_SIZE,
+            groups,
+            cid_map,
+        )
+        .unwrap();
+        t.activate();
+        t.mem = Some(GuestMemoryAtomic::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
+        ));
+
+        // The listener's edge is consumed without an accept, as when accept fails: the
+        // queued connection raises no new edge.
+        let _uds = UnixStream::connect(&vsock_path).unwrap();
+        let mut events = Events::with_capacity(8);
+        t.poll.poll(&mut events, Some(Duration::ZERO)).unwrap();
+        assert!(!events.is_empty());
+        t.process_backend_evt(EventSet::empty());
+        assert!(t.thread_backend.stream_map.is_empty());
+
+        // Re-armed after the events are handled, the listener reports it again.
+        let listener_fd = *t.host_listeners_map.keys().next().unwrap();
+        t.listeners_to_rearm.push(listener_fd);
+        t.process_backend_evt(EventSet::empty());
+        t.process_backend_evt(EventSet::empty());
+        assert_eq!(t.thread_backend.stream_map.len(), 1);
+
+        test_dir.close().unwrap();
+    }
+
+    #[test]
+    fn test_vsock_thread_writable_edge_without_data() {
+        let groups: Vec<String> = vec![String::from("default")];
+        let cid_map: Arc<RwLock<CidMap>> = Arc::new(RwLock::new(HashMap::new()));
+
+        let test_dir = tempdir().expect("Could not create a temp test directory.");
+        let vsock_path = test_dir.path().join("test_vsock_thread_writable.vsock");
+
+        let mut t = VhostUserVsockThread::new(
+            BackendType::UnixDomainSocket(vsock_path),
+            3,
+            CONN_TX_BUF_SIZE,
+            groups,
+            cid_map,
+        )
+        .unwrap();
+        t.activate();
+        t.mem = Some(GuestMemoryAtomic::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
+        ));
+
+        // A connected stream with an empty tx buffer: registering it reports it writable.
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        let fd = stream.as_raw_fd();
+        let conn = VsockConnection::new_local_init(
+            StreamType::Unix(stream),
+            VSOCK_HOST_CID,
+            1234,
+            3,
+            5678,
+            t.get_registry(),
+            CONN_TX_BUF_SIZE,
+        );
+        t.thread_backend
+            .listener_map
+            .insert(fd, ConnMapKey::new(1234, 5678));
+        t.thread_backend
+            .conn_map
+            .insert(ConnMapKey::new(1234, 5678), conn);
+        VhostUserVsockThread::epoll_register(
+            &t.get_registry(),
+            fd,
+            Interest::READABLE | Interest::WRITABLE,
+        )
+        .unwrap();
+        t.process_backend_evt(EventSet::empty());
+        assert!(t.thread_backend.backend_rxq.is_empty());
+
+        test_dir.close().unwrap();
+    }
+
+    #[test]
+    fn test_vsock_thread_accepts_pending_connections() {
+        let groups: Vec<String> = vec![String::from("default")];
+        let cid_map: Arc<RwLock<CidMap>> = Arc::new(RwLock::new(HashMap::new()));
+
+        let test_dir = tempdir().expect("Could not create a temp test directory.");
+        let vsock_path = test_dir.path().join("test_vsock_thread_accept.vsock");
+
+        let mut t = VhostUserVsockThread::new(
+            BackendType::UnixDomainSocket(vsock_path.clone()),
+            3,
+            CONN_TX_BUF_SIZE,
+            groups,
+            cid_map,
+        )
+        .unwrap();
+        t.activate();
+        t.mem = Some(GuestMemoryAtomic::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap(),
+        ));
+
+        // Both connections are pending when the listener's single event is handled.
+        let _uds1 = UnixStream::connect(&vsock_path).unwrap();
+        let _uds2 = UnixStream::connect(&vsock_path).unwrap();
+        t.process_backend_evt(EventSet::empty());
+        assert_eq!(t.thread_backend.stream_map.len(), 2);
 
         test_dir.close().unwrap();
     }

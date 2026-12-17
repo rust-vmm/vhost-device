@@ -31,7 +31,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Copy, Clone, Debug, PartialEq, ThisError)]
 /// Errors related to low level i2c helpers
-pub(crate) enum Error {
+pub enum Error {
     #[error("Incorrect message length for {0} operation: {1}")]
     MessageLengthInvalid(&'static str, usize),
     #[error("Invalid SMBUS command: {0}")]
@@ -299,11 +299,45 @@ impl SmbusMsg {
 }
 
 /// I2C definitions
-pub(crate) struct I2cReq {
-    pub addr: u16,
-    pub flags: u16,
-    pub len: u16,
-    pub buf: Vec<u8>,
+pub struct I2cReq {
+    pub(crate) addr: u16,
+    pub(crate) flags: u16,
+    pub(crate) len: u16,
+    pub(crate) buf: Vec<u8>,
+}
+
+impl I2cReq {
+    /// The 7-bit client address.
+    pub fn addr(&self) -> u16 {
+        self.addr
+    }
+
+    /// Whether the request reads from the client.
+    pub fn is_read(&self) -> bool {
+        self.flags & I2C_M_RD != 0
+    }
+
+    /// The data to write, or the data read.
+    pub fn buf(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// The buffer to fill with the data read.
+    pub fn buf_mut(&mut self) -> &mut [u8] {
+        &mut self.buf
+    }
+}
+
+/// A failed transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferError;
+
+/// Trait that represents an I2C bus.
+pub trait I2cBus: Send + Sync + 'static {
+    /// Performs `reqs`, all the requests the guest queued at once, in order.
+    /// They may address different clients. A read fills `buf_mut()`. An error
+    /// fails all of them.
+    fn transfer(&self, reqs: &mut [I2cReq]) -> std::result::Result<(), TransferError>;
 }
 
 /// Trait that represents an I2C Device.
@@ -611,6 +645,12 @@ impl<D: I2cDevice> I2cMap<D> {
         // Set device's address
         adapter.set_device_addr(device as usize)?;
         adapter.transfer(reqs)
+    }
+}
+
+impl<D: 'static + I2cDevice + Send + Sync> I2cBus for I2cMap<D> {
+    fn transfer(&self, reqs: &mut [I2cReq]) -> std::result::Result<(), TransferError> {
+        I2cMap::transfer(self, reqs).map_err(|_| TransferError)
     }
 }
 

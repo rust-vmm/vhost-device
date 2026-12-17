@@ -3,6 +3,16 @@
 
 ### Added
 
+### Changed
+
+### Fixed
+
+### Deprecated
+
+## v0.4.0
+
+### Added
+
 - [[#909]](https://github.com/rust-vmm/vhost-device/pull/909)
   `vhost-device-sound` now supports a `--socket-fd` argument.
 
@@ -28,9 +38,13 @@
   - `vhost_device_sound::start_backend_server` now additionally takes
     a `listener` argument.
 
+- [[#908]](https://github.com/rust-vmm/vhost-device/pull/908) vhost-device-sound: test dbus-daemon from PATH
+
 ### Fixed
 
 - [[#984]](https://github.com/rust-vmm/vhost-device/pull/984) pipewire: fix choppy audio when the guest queue is empty. The process callback returned early without updating `chunk.size`, causing PipeWire to replay stale buffer data. Fill with silence instead.
+
+- [[#1002]](https://github.com/rust-vmm/vhost-device/pull/1002) vhost-device-sound: fix infinite loop for event queue events
 
 - [[#1011]](https://github.com/rust-vmm/vhost-device/pull/1011) pipewire: fix a deadlock when the guest opens or closes a stream
   while another stream is running.

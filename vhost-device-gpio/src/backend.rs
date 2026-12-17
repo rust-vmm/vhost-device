@@ -8,14 +8,10 @@
 use std::{
     num::ParseIntError,
     path::PathBuf,
-    process::exit,
     sync::{Arc, RwLock},
     thread::{spawn, JoinHandle},
 };
 
-use clap::Parser;
-use env_logger::Env;
-use log::error;
 use thiserror::Error as ThisError;
 use vhost_user_backend::VhostUserDaemon;
 use vm_memory::{GuestMemoryAtomic, GuestMemoryMmap};
@@ -27,11 +23,11 @@ use crate::{
     vhu_gpio::VhostUserGpioBackend,
 };
 
-pub(crate) type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug, ThisError)]
 /// Errors related to low level GPIO helpers
-pub(crate) enum Error {
+pub enum Error {
     #[error("Invalid socket count: {0}")]
     SocketCountInvalid(usize),
     #[error("Socket count ({0}) doesn't match device count {1}")]
@@ -50,28 +46,6 @@ pub(crate) enum Error {
     CouldNotCreateDaemon(vhost_user_backend::Error),
     #[error("Fatal error: {0}")]
     ServeFailed(vhost_user_backend::Error),
-}
-
-const GPIO_AFTER_HELP: &str = "Each device number here will be used to access the corresponding \
-                               /dev/gpiochipX or simulate a GPIO device with N pins (when feature \
-                               enabled). Example, \"-c 4 -l 3:s4:6:s1\"\n";
-
-#[derive(Parser, Debug)]
-#[clap(author, version, about, long_about = None, after_help = GPIO_AFTER_HELP)]
-struct GpioArgs {
-    /// Location of vhost-user Unix domain socket. This is suffixed by
-    /// 0,1,2..socket_count-1.
-    #[clap(short, long)]
-    socket_path: PathBuf,
-
-    /// Number of guests (sockets) to connect to.
-    #[clap(short = 'c', long, default_value_t = 1)]
-    socket_count: usize,
-
-    /// List of GPIO devices, one for each guest, in the format
-    /// `[s]<N1>[:[s]<N2>]`.
-    #[clap(short = 'l', long)]
-    device_list: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -102,7 +76,7 @@ impl GpioDeviceType {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct DeviceConfig {
+pub struct DeviceConfig {
     inner: Vec<GpioDeviceType>,
 }
 
@@ -113,6 +87,16 @@ impl DeviceConfig {
 
     fn contains_device(&self, device: GpioDeviceType) -> bool {
         self.inner.contains(&device)
+    }
+
+    /// The number of devices.
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    /// Whether there are no devices.
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
     }
 
     fn push(&mut self, device: GpioDeviceType) -> Result<()> {
@@ -146,35 +130,10 @@ impl TryFrom<&str> for DeviceConfig {
 }
 
 #[derive(PartialEq, Debug)]
-struct GpioConfiguration {
-    socket_path: PathBuf,
-    socket_count: usize,
-    devices: DeviceConfig,
-}
-
-impl TryFrom<GpioArgs> for GpioConfiguration {
-    type Error = Error;
-
-    fn try_from(args: GpioArgs) -> Result<Self> {
-        if args.socket_count == 0 {
-            return Err(Error::SocketCountInvalid(0));
-        }
-
-        let devices = DeviceConfig::try_from(args.device_list.as_str())?;
-
-        if devices.inner.len() != args.socket_count {
-            return Err(Error::DeviceCountMismatch(
-                args.socket_count,
-                devices.inner.len(),
-            ));
-        }
-
-        Ok(GpioConfiguration {
-            socket_path: args.socket_path,
-            socket_count: args.socket_count,
-            devices,
-        })
-    }
+pub struct GpioConfiguration {
+    pub socket_path: PathBuf,
+    pub socket_count: usize,
+    pub devices: DeviceConfig,
 }
 
 fn start_device_backend<D: GpioDevice>(device: D, socket: PathBuf) -> Result<()> {
@@ -195,8 +154,7 @@ fn start_device_backend<D: GpioDevice>(device: D, socket: PathBuf) -> Result<()>
     Ok(())
 }
 
-fn start_backend(args: GpioArgs) -> Result<()> {
-    let config = GpioConfiguration::try_from(args)?;
+pub fn start_backend(config: GpioConfiguration) -> Result<()> {
     let mut handles = Vec::new();
 
     for i in 0..config.socket_count {
@@ -213,7 +171,7 @@ fn start_backend(args: GpioArgs) -> Result<()> {
             //
             // However if we fail to spawn (due to bad config or
             // other reason) we will bail out of the spawning and
-            // propagate the error back to gpio_init().
+            // propagate the error back to the caller.
             match cfg {
                 GpioDeviceType::PhysicalDevice { id } => {
                     let controller = PhysDevice::open(id).map_err(Error::CouldNotOpenDevice)?;
@@ -237,16 +195,6 @@ fn start_backend(args: GpioArgs) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn gpio_init() {
-    let env = Env::default().filter_or("RUST_LOG", "info");
-    env_logger::init_from_env(env);
-
-    if let Err(e) = start_backend(GpioArgs::parse()) {
-        error!("Fatal error starting backend: {e}");
-        exit(1);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use assert_matches::assert_matches;
@@ -254,7 +202,7 @@ mod tests {
     use super::*;
 
     impl DeviceConfig {
-        pub fn new_with(devices: Vec<u32>) -> Self {
+        pub(crate) fn new_with(devices: Vec<u32>) -> Self {
             DeviceConfig {
                 inner: devices
                     .into_iter()
@@ -264,12 +212,12 @@ mod tests {
         }
     }
 
-    fn get_cmd_args(path: PathBuf, devices: &str, count: usize) -> GpioArgs {
-        GpioArgs {
+    fn get_config(path: PathBuf, devices: &str, count: usize) -> Result<GpioConfiguration> {
+        Ok(GpioConfiguration {
             socket_path: path,
             socket_count: count,
-            device_list: devices.to_string(),
-        }
+            devices: DeviceConfig::try_from(devices)?,
+        })
     }
 
     #[test]
@@ -296,36 +244,19 @@ mod tests {
         let socket_name = PathBuf::from("vgpio.sock");
 
         // Invalid device number
-        let cmd_args = get_cmd_args(socket_name.clone(), "1:4d:5", 3);
+        let config = get_config(socket_name.clone(), "1:4d:5", 3);
         assert_matches!(
-            GpioConfiguration::try_from(cmd_args).unwrap_err(),
+            config.unwrap_err(),
             Error::ParseFailure(e) if e == "4d".parse::<u32>().unwrap_err()
         );
 
-        // Zero socket count
-        let cmd_args = get_cmd_args(socket_name.clone(), "1:4", 0);
-        assert_matches!(
-            GpioConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::SocketCountInvalid(0)
-        );
-
         // Duplicate client address: 4
-        let cmd_args = get_cmd_args(socket_name.clone(), "1:4:5:6:4", 5);
-        assert_matches!(
-            GpioConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::DeviceDuplicate(4)
-        );
-
-        // Device count mismatch
-        let cmd_args = get_cmd_args(socket_name.clone(), "1:4:5:6", 5);
-        assert_matches!(
-            GpioConfiguration::try_from(cmd_args).unwrap_err(),
-            Error::DeviceCountMismatch(5, 4)
-        );
+        let config = get_config(socket_name.clone(), "1:4:5:6:4", 5);
+        assert_matches!(config.unwrap_err(), Error::DeviceDuplicate(4));
 
         // Parse mixed device and simulated
-        let cmd_args = get_cmd_args(socket_name, "1:s4", 2);
-        assert_matches!(GpioConfiguration::try_from(cmd_args), Ok(_));
+        let config = get_config(socket_name, "1:s4", 2);
+        assert_matches!(config, Ok(_));
     }
 
     #[test]
@@ -333,8 +264,7 @@ mod tests {
         let socket_name = PathBuf::from("vgpio.sock");
 
         // Match expected and actual configuration
-        let cmd_args = get_cmd_args(socket_name.clone(), "1:4:32:21:5", 5);
-        let config = GpioConfiguration::try_from(cmd_args).unwrap();
+        let config = get_config(socket_name.clone(), "1:4:32:21:5", 5).unwrap();
 
         let expected_devices = DeviceConfig::new_with(vec![1, 4, 32, 21, 5]);
         let expected_config = GpioConfiguration {
@@ -349,8 +279,11 @@ mod tests {
     #[test]
     fn test_gpio_fail_listener_mock() {
         let socket_name = PathBuf::from("~/path/not/present/gpio");
-        let cmd_args = get_cmd_args(socket_name, "s1:s4:s3:s5", 4);
+        let config = get_config(socket_name, "s1:s4:s3:s5", 4);
 
-        assert_matches!(start_backend(cmd_args).unwrap_err(), Error::ServeFailed(_));
+        assert_matches!(
+            start_backend(config.unwrap()).unwrap_err(),
+            Error::ServeFailed(_)
+        );
     }
 }

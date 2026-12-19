@@ -3,10 +3,12 @@
 use std::{
     io::{ErrorKind, Write},
     num::Wrapping,
-    os::unix::prelude::{AsRawFd, RawFd},
+    os::unix::prelude::AsRawFd,
+    sync::Arc,
 };
 
 use log::{error, info};
+use mio::{Interest, Registry};
 use virtio_vsock::packet::{VsockPacket, PKT_HEADER_SIZE};
 use vm_memory::{bitmap::BitmapSlice, ReadVolatile, VolatileSlice, WriteVolatile};
 
@@ -48,8 +50,8 @@ pub(crate) struct VsockConnection<S> {
     peer_fwd_cnt: Wrapping<u32>,
     /// The total number of bytes sent to the guest vsock driver.
     rx_cnt: Wrapping<u32>,
-    /// epoll fd to which this connection's stream has to be added.
-    pub epoll_fd: RawFd,
+    /// Registry of the poller to which this connection's stream has to be added.
+    pub registry: Arc<Registry>,
     /// Local tx buffer.
     pub tx_buf: LocalTxBuf,
     /// Local tx buffer size
@@ -65,7 +67,7 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
         local_port: u32,
         guest_cid: u64,
         guest_port: u32,
-        epoll_fd: RawFd,
+        registry: Arc<Registry>,
         tx_buffer_size: u32,
     ) -> Self {
         Self {
@@ -81,7 +83,7 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
             peer_buf_alloc: 0,
             peer_fwd_cnt: Wrapping(0),
             rx_cnt: Wrapping(0),
-            epoll_fd,
+            registry,
             tx_buf: LocalTxBuf::new(tx_buffer_size),
             tx_buffer_size,
         }
@@ -96,7 +98,7 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
         local_port: u32,
         guest_cid: u64,
         guest_port: u32,
-        epoll_fd: RawFd,
+        registry: Arc<Registry>,
         peer_buf_alloc: u32,
         tx_buffer_size: u32,
     ) -> Self {
@@ -115,7 +117,7 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
             peer_buf_alloc,
             peer_fwd_cnt: Wrapping(0),
             rx_cnt: Wrapping(0),
-            epoll_fd,
+            registry,
             tx_buf: LocalTxBuf::new(tx_buffer_size),
             tx_buffer_size,
         }
@@ -177,16 +179,16 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
 
                         // Re-register the stream file descriptor for read and write events
                         if VhostUserVsockThread::epoll_modify(
-                            self.epoll_fd,
+                            &self.registry,
                             self.stream.as_raw_fd(),
-                            epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                            Interest::READABLE | Interest::WRITABLE,
                         )
                         .is_err()
                         {
                             if let Err(e) = VhostUserVsockThread::epoll_register(
-                                self.epoll_fd,
+                                &self.registry,
                                 self.stream.as_raw_fd(),
-                                epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                                Interest::READABLE | Interest::WRITABLE,
                             ) {
                                 // TODO: let's move this logic out of this func, and handle it
                                 // properly
@@ -239,16 +241,16 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
                 }
                 self.connect = true;
                 if VhostUserVsockThread::epoll_register(
-                    self.epoll_fd,
+                    &self.registry,
                     self.stream.as_raw_fd(),
-                    epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                    Interest::READABLE | Interest::WRITABLE,
                 )
                 .is_err()
                 {
                     if let Err(e) = VhostUserVsockThread::epoll_modify(
-                        self.epoll_fd,
+                        &self.registry,
                         self.stream.as_raw_fd(),
-                        epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                        Interest::READABLE | Interest::WRITABLE,
                     ) {
                         error!("epoll_modify failed: {e:?}, but proceed further.");
                     }
@@ -278,15 +280,15 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
 
                 // Re-register the stream file descriptor for read and write events
                 if let Err(e) = VhostUserVsockThread::epoll_modify(
-                    self.epoll_fd,
+                    &self.registry,
                     self.stream.as_raw_fd(),
-                    epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                    Interest::READABLE | Interest::WRITABLE,
                 )
                 .or_else(|_| {
                     VhostUserVsockThread::epoll_register(
-                        self.epoll_fd,
+                        &self.registry,
                         self.stream.as_raw_fd(),
-                        epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
+                        Interest::READABLE | Interest::WRITABLE,
                     )
                 }) {
                     // TODO: let's move this logic out of this func, and handle it properly
@@ -360,16 +362,7 @@ impl<S: AsRawFd + ReadVolatile + Write + WriteVolatile + IsHybridVsock> VsockCon
         }
 
         if written_count != buf.len() {
-            // Try to re-enable EPOLLOUT in case it is disabled when txbuf is empty.
-            if VhostUserVsockThread::epoll_modify(
-                self.epoll_fd,
-                self.stream.as_raw_fd(),
-                epoll::Events::EPOLLIN | epoll::Events::EPOLLOUT,
-            )
-            .is_err()
-            {
-                error!("Failed to re-enable EPOLLOUT");
-            }
+            // The stream stays registered for EPOLLOUT, which is edge triggered.
             return self.tx_buf.push(&buf.offset(written_count).unwrap());
         }
 
@@ -412,6 +405,7 @@ mod tests {
         collections::VecDeque,
         io::{Read, Result as IoResult},
         ops::Deref,
+        os::unix::prelude::RawFd,
         sync::{Arc, Mutex},
     };
 
@@ -635,6 +629,10 @@ mod tests {
         }
     }
 
+    fn test_registry() -> Arc<Registry> {
+        Arc::new(mio::Poll::new().unwrap().registry().try_clone().unwrap())
+    }
+
     #[test]
     fn test_vsock_conn_init() {
         // new locally inititated connection
@@ -646,7 +644,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             CONN_TX_BUF_SIZE,
         );
 
@@ -669,7 +667,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             65536,
             CONN_TX_BUF_SIZE,
         );
@@ -694,7 +692,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             CONN_TX_BUF_SIZE,
         );
 
@@ -726,7 +724,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             CONN_TX_BUF_SIZE,
         );
 
@@ -761,7 +759,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             CONN_TX_BUF_SIZE,
         );
 
@@ -859,7 +857,7 @@ mod tests {
             5000,
             3,
             5001,
-            -1,
+            test_registry(),
             CONN_TX_BUF_SIZE,
         );
 

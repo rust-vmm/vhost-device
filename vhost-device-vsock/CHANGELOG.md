@@ -17,6 +17,8 @@
 
 ### Changed
 
+- [#1031](https://github.com/rust-vmm/vhost-device/pull/1031) vsock: Use mio instead of epoll, to support macOS
+
 ### Fixed
 - [#992](https://github.com/rust-vmm/vhost-device/pull/992) vsock: forward-listen stream polling after guest accepts
 - [#960](https://github.com/rust-vmm/vhost-device/pull/960) vhost_device_vsock: fix wrap-around detection in allocate_local_port

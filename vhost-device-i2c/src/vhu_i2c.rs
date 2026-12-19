@@ -42,7 +42,7 @@ type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, ThisError)]
 /// Errors related to vhost-device-i2c daemon.
-pub(crate) enum Error {
+pub enum Error {
     #[error("Failed to handle event, didn't match EPOLLIN")]
     HandleEventNotEpollIn,
     #[error("Failed to handle unknown event")]
@@ -102,8 +102,8 @@ struct VirtioI2cInHdr {
 // reading its content from byte array.
 unsafe impl ByteValued for VirtioI2cInHdr {}
 
-pub(crate) struct VhostUserI2cBackend<D: I2cDevice> {
-    i2c_map: Arc<I2cMap<D>>,
+pub struct VhostUserI2cBackend<B: I2cBus> {
+    bus: Arc<B>,
     event_idx: bool,
     exit_consumer: EventConsumer,
     exit_notifier: EventNotifier,
@@ -112,12 +112,12 @@ pub(crate) struct VhostUserI2cBackend<D: I2cDevice> {
 
 type I2cDescriptorChain = DescriptorChain<GuestMemoryLoadGuard<GuestMemoryMmap<()>>>;
 
-impl<D: I2cDevice> VhostUserI2cBackend<D> {
-    pub fn new(i2c_map: Arc<I2cMap<D>>) -> Result<Self> {
+impl<B: I2cBus> VhostUserI2cBackend<B> {
+    pub fn new(bus: Arc<B>) -> Result<Self> {
         let (exit_consumer, exit_notifier) = new_event_consumer_and_notifier(EventFlag::NONBLOCK)
             .map_err(|_| Error::EventFdFailed)?;
         Ok(VhostUserI2cBackend {
-            i2c_map,
+            bus,
             event_idx: false,
             exit_consumer,
             exit_notifier,
@@ -220,7 +220,7 @@ impl<D: I2cDevice> VhostUserI2cBackend<D> {
 
         let in_hdr = {
             VirtioI2cInHdr {
-                status: match self.i2c_map.transfer(&mut reqs) {
+                status: match self.bus.transfer(&mut reqs) {
                     Ok(()) => VIRTIO_I2C_MSG_OK,
                     Err(_) => VIRTIO_I2C_MSG_ERR,
                 },
@@ -235,11 +235,15 @@ impl<D: I2cDevice> VhostUserI2cBackend<D> {
             if descriptors.len() == 3 {
                 let desc_buf = descriptors[1];
 
-                // Write the data read from the I2C device
-                if reqs[i].flags == I2C_M_RD {
+                // Write the data read from the I2C device. The direction and
+                // length come from the descriptor, not from what the bus left
+                // in the request.
+                if desc_buf.is_write_only() {
+                    let buf = &reqs[i].buf;
+                    let len = buf.len().min(desc_buf.len() as usize);
                     desc_chain
                         .memory()
-                        .write(&reqs[i].buf, desc_buf.addr())
+                        .write(&buf[..len], desc_buf.addr())
                         .map_err(|_| Error::DescriptorWriteFailed)?;
                 }
 
@@ -283,7 +287,7 @@ impl<D: I2cDevice> VhostUserI2cBackend<D> {
 }
 
 /// VhostUserBackendMut trait methods
-impl<D: 'static + I2cDevice + Sync + Send> VhostUserBackendMut for VhostUserI2cBackend<D> {
+impl<B: I2cBus> VhostUserBackendMut for VhostUserI2cBackend<B> {
     type Vring = VringRwLock;
     type Bitmap = ();
 
@@ -599,6 +603,57 @@ mod tests {
             .process_requests(desc_chains.clone(), &vring)
             .unwrap();
         validate_desc_chains(desc_chains, VIRTIO_I2C_MSG_OK);
+    }
+
+    // A bus that fills in the reads and then moves every request one place
+    // back, which it can do with the slice transfer() is given.
+    struct UnrulyBus;
+
+    impl I2cBus for UnrulyBus {
+        fn transfer(&self, reqs: &mut [I2cReq]) -> std::result::Result<(), TransferError> {
+            for req in reqs.iter_mut() {
+                if req.is_read() {
+                    req.buf_mut().fill(0xaa);
+                }
+            }
+            reqs.rotate_left(1);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn process_requests_unruly_bus() {
+        let backend = VhostUserI2cBackend::new(Arc::new(UnrulyBus)).unwrap();
+        let mem = GuestMemoryAtomic::new(
+            GuestMemoryMmap::<()>::from_ranges(&[(GuestAddress(0), 0x1000)]).unwrap(),
+        );
+        let vring = VringRwLock::new(mem, 0x1000).unwrap();
+
+        // A 4-byte write, a 4-byte read and a 30-byte read: the write gets
+        // the short read's request, the short read the long one's.
+        let mut write_buf: Vec<u8> = vec![0; 4];
+        let write = prepare_desc_chain(GuestAddress(0), &mut write_buf, 0, 4);
+        let mut read_buf: Vec<u8> = vec![0; 4];
+        let read = prepare_desc_chain(GuestAddress(0), &mut read_buf, VIRTIO_I2C_FLAGS_M_RD, 4);
+        let mut long_buf: Vec<u8> = vec![0; 30];
+        let long = prepare_desc_chain(GuestAddress(0), &mut long_buf, VIRTIO_I2C_FLAGS_M_RD, 4);
+        let write_descs: Vec<_> = write.clone().collect();
+        let read_descs: Vec<_> = read.clone().collect();
+        backend
+            .process_requests(vec![write.clone(), read.clone(), long], &vring)
+            .unwrap();
+
+        // The write's buffer, which the device only reads, is left alone.
+        let mut written = vec![0; 4];
+        write
+            .memory()
+            .read(&mut written, write_descs[1].addr())
+            .unwrap();
+        assert_eq!(written, write_buf);
+
+        // Nothing is written past the short read's status byte.
+        let past = read_descs[2].addr().unchecked_add(1);
+        assert_eq!(read.memory().read_obj::<u8>(past).unwrap(), 0);
     }
 
     #[test]

@@ -51,11 +51,11 @@ const NUM_QUEUES: usize = 2;
 const REQUEST_QUEUE: u16 = 0;
 const EVENT_QUEUE: u16 = 1;
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Copy, Clone, Debug, PartialEq, ThisError)]
 /// Errors related to vhost-device-gpio-daemon.
-pub(crate) enum Error {
+pub enum Error {
     #[error("Failed to handle event, didn't match EPOLLIN")]
     HandleEventNotEpollIn,
     #[error("Failed to handle unknown event")]
@@ -156,7 +156,7 @@ fn send_event_response(
     }
 }
 
-pub(crate) struct VhostUserGpioBackend<D: GpioDevice> {
+pub struct VhostUserGpioBackend<D: GpioDevice> {
     controller: Arc<GpioController<D>>,
     handles: Arc<RwLock<Vec<Option<JoinHandle<()>>>>>,
     event_idx: bool,
@@ -168,7 +168,7 @@ pub(crate) struct VhostUserGpioBackend<D: GpioDevice> {
 type GpioDescriptorChain = DescriptorChain<GuestMemoryLoadGuard<GuestMemoryMmap<()>>>;
 
 impl<D: GpioDevice> VhostUserGpioBackend<D> {
-    pub(crate) fn new(controller: GpioController<D>) -> Result<Self> {
+    pub fn new(controller: GpioController<D>) -> Result<Self> {
         // Can't set a vector to all None easily
         let mut handles: Vec<Option<JoinHandle<()>>> = Vec::new();
         handles.resize_with(controller.num_gpios() as usize, || None);
@@ -306,6 +306,7 @@ impl<D: GpioDevice> VhostUserGpioBackend<D> {
         // Queue a thread to wait for and process the interrupt.
         let handles = self.handles.clone();
         let vring = vring.clone();
+        controller.wait_started(gpio);
         *handle = Some(spawn(move || {
             let status = match controller.wait_for_interrupt(gpio) {
                 Ok(_) => VIRTIO_GPIO_IRQ_STATUS_VALID,
@@ -313,7 +314,12 @@ impl<D: GpioDevice> VhostUserGpioBackend<D> {
             };
 
             send_event_response(&vring, desc_chain, addr, status);
-            handles.write().unwrap()[gpio as usize] = None;
+
+            // Under the same lock as wait_started(), so that the device sees
+            // this wait end before the next one on the line starts.
+            let mut handles = handles.write().unwrap();
+            handles[gpio as usize] = None;
+            controller.wait_finished(gpio);
         }));
     }
 
@@ -512,6 +518,8 @@ impl<D: 'static + GpioDevice + Sync + Send> VhostUserBackendMut for VhostUserGpi
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use virtio_bindings::bindings::virtio_ring::{VRING_DESC_F_NEXT, VRING_DESC_F_WRITE};
     use virtio_queue::{
         desc::{split::Descriptor as SplitDescriptor, RawDescriptor},
@@ -881,6 +889,18 @@ mod tests {
 
         while backend.handles.read().unwrap()[GPIO as usize].is_some() {}
         validate_desc_chains(desc_chains, VIRTIO_GPIO_IRQ_STATUS_VALID, None);
+
+        let device = backend.controller.device();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while device.waits_finished.load(Ordering::SeqCst) == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the device was not told the wait finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(device.waits_started.load(Ordering::SeqCst), 1);
+        assert_eq!(device.waits_finished.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -1118,16 +1138,16 @@ mod tests {
         const NGPIO: u16 = 8;
         let mut gpio_names = vec![
             "gpio0".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio2".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio4".to_string(),
-            '\0'.to_string(),
+            String::new(),
             "gpio6".to_string(),
-            '\0'.to_string(),
+            String::new(),
         ];
         // Controller adds '\0' for each line.
-        let names_size = std::mem::size_of_val(&gpio_names) + gpio_names.len();
+        let names_size: usize = gpio_names.iter().map(|name| name.len() + 1).sum();
 
         let mut device = MockGpioDevice::new(NGPIO);
         device.gpio_names.clear();

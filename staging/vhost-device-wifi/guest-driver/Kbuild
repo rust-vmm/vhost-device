@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0+
+# Copyright 2026 Panasonic Automotive Systems Co., Ltd.
+# Author: Manos Pitsidianakis <manos.pitsidianakis@linaro.org>
+
+obj-m := virtio-wifi.o
+virtio-wifi-y := virtio_wifi_msgs.o virtio_wifi_driver.o virtio_wifi_cfg80211.o

@@ -51,6 +51,7 @@ More information may be found in its [README file](./staging/README.md).
 Here is the list of device backends in **staging**:
 
 - [Video](https://github.com/rust-vmm/vhost-device/blob/main/staging/vhost-device-video/README.md)
+- [`Wifi`](https://github.com/rust-vmm/vhost-device/blob/main/staging/vhost-device-wifi/README.md)
 
 <!--
 Template:

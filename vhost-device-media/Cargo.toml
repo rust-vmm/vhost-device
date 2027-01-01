@@ -33,7 +33,7 @@ virtio-queue = { workspace = true }
 vm-memory = { workspace = true, features = ["backend-mmap", "backend-atomic"] }
 vmm-sys-util = { workspace = true }
 virtio-media = "0.0.8"
-v4l2r = { version = "0.0.8", optional = true }
+v4l2r = { version = "0.0.9", optional = true }
 zerocopy = { version = "0.8.27", features = ["derive"] }
 
 [dev-dependencies]
